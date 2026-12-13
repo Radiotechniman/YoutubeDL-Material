@@ -14,12 +14,14 @@ const utils = require('./utils');
 const db_api = require('./db');
 const files_api = require('./files');
 const notifications_api = require('./notifications');
+const telegram_bot_api = require('./telegram_bot');
 const archive_api = require('./archive');
 
 const mutex = new Mutex();
 let should_check_downloads = true;
 
 const download_to_child_process = {};
+const download_progress_state = {};
 
 if (db_api.database_initialized) {
     exports.setupDownloads();
@@ -141,6 +143,7 @@ async function handleDownloadError(download_uid, error_message, error_type = nul
     const download = await db_api.getRecord('download_queue', {uid: download_uid});
     if (!download || download['error']) return;
     notifications_api.sendDownloadErrorNotification(download, download['user_uid'], error_message, error_type);
+    telegram_bot_api.onDownloadError(download, error_message);
     await db_api.updateRecord('download_queue', {uid: download['uid']}, {error: error_message, finished: true, running: false, error_type: error_type});
 }
 
@@ -211,6 +214,7 @@ function killActiveDownload(download) {
         youtubedl_api.killYoutubeDLProcess(child_process);
         delete download_to_child_process[download['uid']];
     }
+    delete download_progress_state[download['uid']];
 }
 
 exports.collectInfo = async (download_uid) => {
@@ -430,7 +434,23 @@ exports.downloadQueuedFile = async(download_uid, customDownloadHandler = null) =
             }
 
             const file_uids = file_objs.map(file_obj => file_obj.uid);
-            await db_api.updateRecord('download_queue', {uid: download_uid}, {finished_step: true, finished: true, running: false, step_index: 3, percent_complete: 100, file_uids: file_uids, container: container});
+            const total_downloaded_bytes = file_objs.reduce((acc, f) => acc + (f && f.size ? f.size : 0), 0);
+            delete download_progress_state[download_uid];
+            await db_api.updateRecord('download_queue', {uid: download_uid}, {
+                finished_step: true,
+                finished: true,
+                running: false,
+                step_index: 3,
+                percent_complete: 100,
+                downloaded_bytes: total_downloaded_bytes || download['expected_file_size'] || null,
+                download_speed: null,
+                eta: 0,
+                file_uids: file_uids,
+                container: container
+            });
+            telegram_bot_api.onDownloadComplete(download, file_objs).catch(e => {
+                logger.error(`Telegram completion callback failed: ${e.message}`);
+            });
             resolve(file_uids);
         }
     });
@@ -616,37 +636,81 @@ async function checkDownloadPercent(download_uid) {
     thus capturing the parts being downloaded in files named like so: '<video title>.<format>.<ext>.part'.
 
     Any file that starts with <video title> will be counted as part of the "bytes downloaded", which will
-    be divided by the "total expected bytes."
+    be divided by the "total expected bytes" and also used to compute live download speed & ETA.
     */
 
     const download = await db_api.getRecord('download_queue', {uid: download_uid});
-    if (!download) return;
+    if (!download || download['finished'] || download['paused']) return;
     const files_to_check_for_progress = download['files_to_check_for_progress'];
-    const resulting_file_size = download['expected_file_size'];
+    const resulting_file_size = download['expected_file_size'] || 0;
 
-    if (!resulting_file_size) return;
+    if (!Array.isArray(files_to_check_for_progress) || files_to_check_for_progress.length === 0) return;
 
     let sum_size = 0;
+    const counted_paths = new Set();
     for (let i = 0; i < files_to_check_for_progress.length; i++) {
         const file_to_check_for_progress = files_to_check_for_progress[i];
         const dir = path.dirname(file_to_check_for_progress);
+        const base = path.basename(file_to_check_for_progress);
         if (!fs.existsSync(dir)) continue;
-        fs.readdir(dir, async (err, files) => {
+        try {
+            const files = fs.readdirSync(dir);
             for (let j = 0; j < files.length; j++) {
                 const file = files[j];
-                if (!file.includes(path.basename(file_to_check_for_progress))) continue;
+                if (!file.includes(base)) continue;
+                const full_path = path.join(dir, file);
+                if (counted_paths.has(full_path)) continue;
+                counted_paths.add(full_path);
                 try {
-                    const file_stats = fs.statSync(path.join(dir, file));
+                    const file_stats = fs.statSync(full_path);
                     if (file_stats && file_stats.size) {
                         sum_size += file_stats.size;
                     }
                 } catch (e) {}
             }
-            
-            const percent_complete = (sum_size/resulting_file_size * 100).toFixed(2);
-            await db_api.updateRecord('download_queue', {uid: download_uid}, {percent_complete: percent_complete});
-        });
+        } catch (e) {}
     }
+
+    const now = Date.now();
+    const prev = download_progress_state[download_uid];
+    let smoothed_speed = null;
+    if (prev && now > prev.lastTime) {
+        const elapsed_sec = (now - prev.lastTime) / 1000;
+        if (elapsed_sec >= 0.25) {
+            const delta_bytes = Math.max(0, sum_size - prev.lastBytes);
+            const instant_speed = delta_bytes / elapsed_sec;
+            smoothed_speed = prev.smoothedSpeed !== null
+                ? (prev.smoothedSpeed * 0.6) + (instant_speed * 0.4)
+                : instant_speed;
+            download_progress_state[download_uid] = {
+                lastBytes: sum_size,
+                lastTime: now,
+                smoothedSpeed: smoothed_speed
+            };
+        } else {
+            smoothed_speed = prev.smoothedSpeed;
+        }
+    } else {
+        download_progress_state[download_uid] = {
+            lastBytes: sum_size,
+            lastTime: now,
+            smoothedSpeed: null
+        };
+    }
+
+    const update_obj = {
+        downloaded_bytes: sum_size,
+        download_speed: smoothed_speed !== null ? Math.round(smoothed_speed) : null,
+        eta: (resulting_file_size > sum_size && smoothed_speed && smoothed_speed > 0)
+            ? Math.round((resulting_file_size - sum_size) / smoothed_speed)
+            : null
+    };
+
+    if (resulting_file_size > 0) {
+        update_obj.percent_complete = Math.min(100, (sum_size / resulting_file_size) * 100).toFixed(2);
+    }
+
+    await db_api.updateRecord('download_queue', {uid: download_uid}, update_obj);
 }
 
 exports.generateNFOFile = (info, output_path) => {

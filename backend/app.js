@@ -31,6 +31,7 @@ const youtubedl_api = require('./youtube-dl');
 const archive_api = require('./archive');
 const files_api = require('./files');
 const notifications_api = require('./notifications');
+const telegram_bot_api = require('./telegram_bot');
 
 var app = express();
 
@@ -365,7 +366,7 @@ async function downloadReleaseFiles(tag) {
 async function downloadReleaseZip(tag) {
     return new Promise(async resolve => {
         // get name of zip file, which depends on the version
-        const latest_release_link = `https://github.com/Tzahi12345/YoutubeDL-Material/releases/download/${tag}/`;
+        const latest_release_link = `https://github.com/Radiotechniman/YoutubeDL-Material/releases/download/${tag}/`;
         const tag_without_v = tag.substring(1, tag.length);
         const zip_file_name = `youtubedl-material-${tag_without_v}.zip`
         const latest_zip_link = latest_release_link + zip_file_name;
@@ -436,7 +437,7 @@ async function isNewVersionAvailable() {
 }
 
 async function getLatestVersion() {
-    const res = await fetch('https://api.github.com/repos/tzahi12345/youtubedl-material/releases/latest', {method: 'Get'});
+    const res = await fetch('https://api.github.com/repos/Radiotechniman/YoutubeDL-Material/releases/latest', {method: 'Get'});
     const json = await res.json();
 
     if (json['message']) {
@@ -2250,12 +2251,26 @@ app.post('/api/deleteAllNotifications', optionalJwt, async (req, res) => {
 });
 
 app.post('/api/telegramRequest', async (req, res) => {
-    if (!req.body.message  && !req.body.message.text) {
+    if (!req.body || (!req.body.message && !req.body.callback_query)) {
         logger.error('Invalid Telegram request received!');
         res.sendStatus(400);
         return;
     }
-    const text = req.body.message.text;
+
+    try {
+        const handled = await telegram_bot_api.processWebhookUpdate(req.body);
+        if (handled) {
+            res.sendStatus(200);
+            return;
+        }
+    } catch (err) {
+        logger.error(`Error processing Telegram webhook update: ${err.message}`);
+        res.sendStatus(500);
+        return;
+    }
+
+    // Legacy fallback if bot instance is not attached
+    const text = req.body.message && req.body.message.text ? req.body.message.text : '';
     const regex_exp = /https?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)?/gi;
     const url_regex = new RegExp(regex_exp);
     if (text.match(url_regex)) {
@@ -2295,8 +2310,8 @@ app.get('/api/rss', async function (req, res) {
             description: 'YoutubeDL-Material downloads',
             id: utils.getBaseURL(),
             link: utils.getBaseURL(),
-            image: 'https://github.com/Tzahi12345/YoutubeDL-Material/blob/master/src/assets/images/logo_128px.png',
-            favicon: 'https://raw.githubusercontent.com/Tzahi12345/YoutubeDL-Material/master/src/favicon.ico',
+            image: 'https://github.com/Radiotechniman/YoutubeDL-Material/blob/master/src/assets/images/logo_128px.png',
+            favicon: 'https://raw.githubusercontent.com/Radiotechniman/YoutubeDL-Material/master/src/favicon.ico',
             generator: 'YoutubeDL-Material'
     });
 

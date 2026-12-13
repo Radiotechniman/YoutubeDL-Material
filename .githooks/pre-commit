@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+# Automatically increment version by +0.0.1 on every commit (unless explicitly skipped)
+if [ "${SKIP_VERSION_BUMP:-0}" = "1" ]; then
+    exit 0
+fi
+
+# Do not bump during rebase/merge/amend
+if [ -d ".git/rebase-merge" ] || [ -d ".git/rebase-apply" ] || [ -f ".git/MERGE_HEAD" ]; then
+    exit 0
+fi
+
+node scripts/bump-version.js
+git add package.json backend/package.json src/app/consts.ts backend/consts.js

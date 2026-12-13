@@ -28,4 +28,12 @@ export type Download = {
     sub_id?: string;
     sub_name?: string;
     prefetched_info?: any;
+    downloaded_bytes?: number | null;
+    expected_file_size?: number | null;
+    download_speed?: number | null;
+    eta?: number | null;
+    category?: {
+        uid?: string;
+        name?: string;
+    } | null;
 };

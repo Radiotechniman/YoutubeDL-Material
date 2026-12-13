@@ -9,6 +9,7 @@ const { v4: uuid } = require('uuid');
 const fetch = require('node-fetch');
 const { gotify } = require("gotify");
 const TelegramBotAPI = require('node-telegram-bot-api');
+const telegram_bot_api = require('./telegram_bot');
 let telegram_bot = null;
 const REST = require('@discordjs/rest').REST;
 const API = require('@discordjs/core').API;
@@ -154,9 +155,6 @@ async function sendGotifyNotification({body, title, type, url, thumbnail}) {
 
 setupTelegramBot();
 config_api.config_updated.subscribe(change => {
-    const use_telegram_api = config_api.getConfigItem('ytdl_use_telegram_API');
-    const bot_token = config_api.getConfigItem('ytdl_telegram_bot_token');
-    if (!use_telegram_api || !bot_token) return;
     if (!change) return;
     if (change['key'] === 'ytdl_use_telegram_API' || change['key'] === 'ytdl_telegram_bot_token' || change['key'] === 'ytdl_telegram_webhook_proxy') {
         logger.debug('Telegram bot setting up');
@@ -165,15 +163,36 @@ config_api.config_updated.subscribe(change => {
 });
 
 async function setupTelegramBot() {
+    if (telegram_bot) {
+        try {
+            if (typeof telegram_bot.stopPolling === 'function') {
+                await telegram_bot.stopPolling();
+            }
+        } catch (e) {}
+        telegram_bot = null;
+        telegram_bot_api.attachBot(null);
+    }
+
     const use_telegram_api = config_api.getConfigItem('ytdl_use_telegram_API');
     const bot_token = config_api.getConfigItem('ytdl_telegram_bot_token');
     if (!use_telegram_api || !bot_token) return;
-    
-    telegram_bot = new TelegramBotAPI(bot_token);
+
     const webhook_proxy = config_api.getConfigItem('ytdl_telegram_webhook_proxy');
-    const webhook_url = webhook_proxy ? webhook_proxy : `${utils.getBaseURL()}/api/telegramRequest`;
-    telegram_bot.setWebHook(webhook_url);
+    if (webhook_proxy && webhook_proxy.trim() !== '') {
+        telegram_bot = new TelegramBotAPI(bot_token);
+        telegram_bot.setWebHook(webhook_proxy.trim()).catch(err => {
+            logger.error(`Failed to set Telegram webhook: ${err.message}`);
+        });
+        logger.info(`Telegram bot initialized in webhook mode (${webhook_proxy.trim()}).`);
+    } else {
+        telegram_bot = new TelegramBotAPI(bot_token, { polling: true });
+        telegram_bot.deleteWebHook().catch(() => {});
+        logger.info('Telegram bot initialized in interactive polling mode.');
+    }
+    telegram_bot_api.attachBot(telegram_bot);
 }
+
+exports.getTelegramBot = () => telegram_bot;
 
 exports.sendTelegramNotification = async ({body, title, type, url, thumbnail}) => {
     if (!telegram_bot){

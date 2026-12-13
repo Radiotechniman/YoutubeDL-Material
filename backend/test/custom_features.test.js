@@ -13,6 +13,7 @@ const categories_api = require('../categories');
 const files_api = require('../files');
 const downloader_api = require('../downloader');
 const youtubedl_api = require('../youtube-dl');
+const telegram_bot_api = require('../telegram_bot');
 
 describe('Modernized yt-dlp, Categories & GET API support', function () {
     const test_db_file = 'local_db_custom_test.json';
@@ -321,6 +322,140 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
             assert.strictEqual(res.reason, 'local_db_not_empty');
             const kept = await db_api.getRecord('files', { uid: 'existing-1' });
             assert(kept && kept.title === 'Keep Me');
+        });
+    });
+
+    describe('Interactive Telegram bot (format picker & chat delivery)', function () {
+        afterEach(function () {
+            telegram_bot_api.attachBot(null);
+            telegram_bot_api.setDownloader(null);
+            config_api.setConfigItem('ytdl_telegram_chat_id', '');
+        });
+
+        it('extracts deduplicated video heights and audio option with estimated sizes', function () {
+            const sampleInfo = {
+                title: 'Demo Video',
+                formats: [
+                    { format_id: '140', ext: 'm4a', vcodec: 'none', acodec: 'mp4a', filesize: 3 * 1024 * 1024 },
+                    { format_id: '137', ext: 'mp4', height: 1080, vcodec: 'avc1', acodec: 'none', filesize: 40 * 1024 * 1024 },
+                    { format_id: '136', ext: 'mp4', height: 720, vcodec: 'avc1', acodec: 'none', filesize: 20 * 1024 * 1024 },
+                    { format_id: '247', ext: 'webm', height: 720, vcodec: 'vp9', acodec: 'none', filesize: 18 * 1024 * 1024 }
+                ]
+            };
+
+            const opts = telegram_bot_api.extractFormatOptions(sampleInfo);
+            assert.strictEqual(opts[0].type, 'video');
+            assert.strictEqual(opts[0].maxHeight, null);
+            assert.strictEqual(opts[1].type, 'audio');
+            assert(opts.some(o => o.maxHeight === '1080'));
+            assert(opts.some(o => o.maxHeight === '720'));
+            // Deduplicated 720p
+            assert.strictEqual(opts.filter(o => o.maxHeight === '720').length, 1);
+        });
+
+        it('walks through link -> format button -> send-in-chat button -> createDownload -> sendVideo', async function () {
+            config_api.setConfigItem('ytdl_telegram_chat_id', '99999');
+
+            const sentMessages = [];
+            const editedMessages = [];
+            const sentVideos = [];
+            const createdDownloads = [];
+
+            const mockBot = {
+                removeAllListeners: () => {},
+                on: () => {},
+                sendMessage: async (chatId, text, opts) => {
+                    const msg = { message_id: sentMessages.length + 1, chatId, text, opts };
+                    sentMessages.push(msg);
+                    return msg;
+                },
+                editMessageText: async (text, opts) => {
+                    editedMessages.push({ text, opts });
+                    return true;
+                },
+                editMessageReplyMarkup: async () => true,
+                answerCallbackQuery: async () => true,
+                sendChatAction: async () => true,
+                sendVideo: async (chatId, stream, opts, fileOpts) => {
+                    if (stream && typeof stream.destroy === 'function') stream.destroy();
+                    sentVideos.push({ chatId, opts, fileOpts });
+                    return true;
+                },
+                sendAudio: async () => true
+            };
+
+            const mockDownloader = {
+                getVideoInfoByURL: async () => [{
+                    title: 'Awesome Clip',
+                    uploader: 'Creator',
+                    duration: 125,
+                    formats: [
+                        { format_id: '140', ext: 'm4a', vcodec: 'none', acodec: 'mp4a', filesize: 2 * 1024 * 1024 },
+                        { format_id: '136', ext: 'mp4', height: 720, vcodec: 'avc1', acodec: 'none', filesize: 10 * 1024 * 1024 }
+                    ]
+                }],
+                createDownload: async (url, type, options) => {
+                    createdDownloads.push({ url, type, options });
+                    return { uid: 'dl-tg-1', url, type, options };
+                }
+            };
+
+            telegram_bot_api.attachBot(mockBot);
+            telegram_bot_api.setDownloader(mockDownloader);
+
+            // 1. User sends a YouTube URL
+            await telegram_bot_api.handleIncomingMessage(mockBot, {
+                chat: { id: 99999 },
+                text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+            });
+
+            assert.strictEqual(editedMessages.length, 1);
+            const formatButtons = editedMessages[0].opts.reply_markup.inline_keyboard.flat();
+            const btn720 = formatButtons.find(b => b.text.includes('720p'));
+            assert(btn720, 'Expected a 720p button in inline keyboard');
+
+            // 2. User taps 720p button -> should ask whether to send in chat
+            await telegram_bot_api.handleCallbackQuery(mockBot, {
+                id: 'cb-1',
+                data: btn720.callback_data,
+                message: { chat: { id: 99999 }, message_id: 1 }
+            });
+
+            assert.strictEqual(editedMessages.length, 2);
+            const deliveryButtons = editedMessages[1].opts.reply_markup.inline_keyboard.flat();
+            const sendInChatBtn = deliveryButtons.find(b => b.text.includes('sturen in chat'));
+            assert(sendInChatBtn, 'Expected a send-in-chat button');
+
+            // 3. User taps "Opslaan & sturen in chat"
+            await telegram_bot_api.handleCallbackQuery(mockBot, {
+                id: 'cb-2',
+                data: sendInChatBtn.callback_data,
+                message: { chat: { id: 99999 }, message_id: 1 }
+            });
+
+            assert.strictEqual(createdDownloads.length, 1);
+            assert.strictEqual(createdDownloads[0].type, 'video');
+            assert.strictEqual(createdDownloads[0].options.maxHeight, '720');
+            assert.strictEqual(createdDownloads[0].options.telegramReply.sendInChat, true);
+
+            // 4. Download finishes -> bot uploads the video directly into the chat
+            const tmpFile = path.join('appdata', 'tg_test_video.mp4');
+            await fs.writeFile(tmpFile, 'SMALL_VIDEO_CONTENT');
+            try {
+                await telegram_bot_api.onDownloadComplete(createdDownloads[0], [{
+                    uid: 'file-tg-1',
+                    title: 'Awesome Clip',
+                    isAudio: false,
+                    path: tmpFile,
+                    size: 19,
+                    category: { uid: 'cat-1', name: 'Clips' }
+                }]);
+                assert.strictEqual(sentVideos.length, 1);
+                assert.strictEqual(sentVideos[0].chatId, 99999);
+                assert(sentVideos[0].opts.caption.includes('Awesome Clip'));
+            } finally {
+                await fs.remove(tmpFile);
+            }
         });
     });
 });

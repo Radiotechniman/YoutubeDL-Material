@@ -9,9 +9,9 @@ import { CURRENT_VERSION } from 'app/consts';
 })
 export class AboutDialogComponent implements OnInit {
 
-  projectLink = 'https://github.com/Tzahi12345/YoutubeDL-Material';
-  issuesLink = 'https://github.com/Tzahi12345/YoutubeDL-Material/issues';
-  latestUpdateLink = 'https://github.com/Tzahi12345/YoutubeDL-Material/releases/latest'
+  projectLink = 'https://github.com/Radiotechniman/YoutubeDL-Material';
+  issuesLink = 'https://github.com/Radiotechniman/YoutubeDL-Material/issues';
+  latestUpdateLink = 'https://github.com/Radiotechniman/YoutubeDL-Material/releases/latest';
   latestGithubRelease = null;
   checking_for_updates = true;
 
@@ -27,6 +27,9 @@ export class AboutDialogComponent implements OnInit {
     this.postsService.getLatestGithubRelease().subscribe(res => {
       this.checking_for_updates = false;
       this.latestGithubRelease = res;
+    }, () => {
+      this.checking_for_updates = false;
+      this.latestGithubRelease = null;
     });
   }
 }

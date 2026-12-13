@@ -47,6 +47,7 @@
                 </ng-container>
               </ng-container>
               <ng-container *ngIf="element.error" i18n="Error">Error</ng-container>
+              <mat-icon class="download-info-icon" [matTooltip]="getDownloadInfoTooltip(element)" matTooltipClass="multiline-tooltip" matTooltipPosition="above">info_outline</mat-icon>
             </mat-cell>
           </ng-container>
 

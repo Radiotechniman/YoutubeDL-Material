@@ -61,6 +61,13 @@ $light-theme: mat-light-theme($light-primary, $light-accent, $light-warn);
   outline: none;
 }
 
+.multiline-tooltip {
+  white-space: pre-line !important;
+  max-width: 380px !important;
+  font-size: 12px !important;
+  line-height: 1.45 !important;
+}
+
 
 // Include the common styles for Angular Material. We include this here so that you only
 // have to load a single css file for Angular Material in your app.

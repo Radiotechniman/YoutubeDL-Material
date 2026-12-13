@@ -326,6 +326,67 @@ export class DownloadsComponent implements OnInit, OnDestroy {
     if (this.innerWidth < 800 && !this.uids || this.innerWidth < 1100 && this.uids) this.minimizeButtons = true;
     else                                                                            this.minimizeButtons = false;
   }
+
+  formatBytes(bytes: number): string {
+    if (bytes === null || bytes === undefined || isNaN(bytes)) return 'N/A';
+    if (bytes === 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+    const val = bytes / Math.pow(1024, i);
+    return `${val.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+  }
+
+  formatETA(seconds: number): string {
+    if (seconds === null || seconds === undefined || isNaN(seconds) || seconds < 0) return 'N/A';
+    const hrs = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    const secs = Math.floor(seconds % 60);
+    const pad = (n: number) => n.toString().padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  }
+
+  getDownloadInfoTooltip(download: Download): string {
+    const lines: string[] = [];
+    const statusLabel = download.error
+      ? 'Error'
+      : (download.paused ? 'Paused' : (this.STEP_INDEX_TO_LABEL[download.step_index] || 'Queued'));
+    const pct = (download.step_index === 2 && download.percent_complete)
+      ? ` (${+(download.percent_complete) > 100 ? '100' : download.percent_complete}%)`
+      : '';
+    lines.push(`Status: ${statusLabel}${pct}`);
+
+    const downloaded = download['downloaded_bytes'];
+    const expected = download['expected_file_size'];
+    if (downloaded && expected) {
+      lines.push(`Size: ${this.formatBytes(downloaded)} / ${this.formatBytes(expected)}`);
+    } else if (downloaded) {
+      lines.push(`Size: ${this.formatBytes(downloaded)}`);
+    } else if (expected) {
+      lines.push(`Expected size: ${this.formatBytes(expected)}`);
+    }
+
+    if (download['download_speed'] && !download.finished && !download.paused) {
+      lines.push(`Speed: ${this.formatBytes(download['download_speed'])}/s`);
+    }
+
+    if (download['eta'] !== null && download['eta'] !== undefined && !download.finished && !download.paused) {
+      lines.push(`ETA: ${this.formatETA(download['eta'])}`);
+    }
+
+    if (download.type) {
+      lines.push(`Type: ${download.type}`);
+    }
+
+    if (download['category'] && download['category']['name']) {
+      lines.push(`Category: ${download['category']['name']}`);
+    }
+
+    if (download.url) {
+      lines.push(`URL: ${download.url}`);
+    }
+
+    return lines.join('\n');
+  }
 }
 
 interface DownloadAction {
