@@ -349,7 +349,35 @@ const YTDL_ARGS_WITH_VALUES = [
     '--fixup',
     '--ffmpeg-location',
     '--exec',
-    '--convert-subs'
+    '--convert-subs',
+    // Modern yt-dlp args with values
+    '--extractor-args',
+    '--js-runtimes',
+    '--remote-components',
+    '--impersonate',
+    '-S',
+    '--format-sort',
+    '--remux-video',
+    '--cookies-from-browser',
+    '--paths',
+    '-P',
+    '--compat-options',
+    '--sponsorblock-mark',
+    '--sponsorblock-remove',
+    '--sponsorblock-chapter-title',
+    '--sponsorblock-api',
+    '-N',
+    '--concurrent-fragments',
+    '--throttled-rate',
+    '--downloader',
+    '--downloader-args',
+    '--sleep-requests',
+    '--sleep-subtitles',
+    '--parse-metadata',
+    '--replace-in-metadata',
+    '--print',
+    '--print-to-file',
+    '--sub-langs'
 ];
 
 exports.SUBSCRIPTION_BACKUP_PATH = 'subscription_backup.json'

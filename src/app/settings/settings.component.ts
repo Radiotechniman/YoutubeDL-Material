@@ -183,6 +183,18 @@ export class SettingsComponent implements OnInit {
     });
   }
 
+  toggleCategoryHidden(category: Category): void {
+    const updated_category = Object.assign({}, category, {hidden: !category['hidden']});
+    this.postsService.updateCategory(updated_category).subscribe(res => {
+      if (res['success']) {
+        category['hidden'] = updated_category['hidden'];
+        this.postsService.reloadCategories();
+        this.postsService.files_changed.next(true);
+        this.postsService.playlists_changed.next(true);
+      }
+    });
+  }
+
   generateAPIKey(): void {
     this.postsService.generateNewAPIKey().subscribe(res => {
       if (res['new_api_key']) {

@@ -170,6 +170,7 @@ exports.getExpectedFileSize = (input_info_jsons) => {
 
     let expected_filesize = 0;
     info_jsons.forEach(info_json => {
+        if (!info_json || !info_json['format_id']) return;
         const formats = info_json['format_id'].split('+');
         let individual_expected_filesize = 0;
         formats.forEach(format_id => {
@@ -433,12 +434,13 @@ exports.filterArgs = (args, args_to_remove) => {
 }
 
 exports.searchObjectByString = (o, s) => {
+    if (!o || typeof o !== 'object') return;
     s = s.replace(/\[(\w+)\]/g, '.$1'); // convert indexes to properties
     s = s.replace(/^\./, '');           // strip a leading dot
     var a = s.split('.');
     for (var i = 0, n = a.length; i < n; ++i) {
         var k = a[i];
-        if (k in o) {
+        if (o && typeof o === 'object' && k in o) {
             o = o[k];
         } else {
             return;
@@ -526,37 +528,52 @@ exports.getDirectoriesInDirectory = async (basePath) => {
 }
 
 exports.parseOutputJSON = (output, err) => {
-    let split_output = [];
-    // const output_jsons = [];
+    let raw_lines = [];
     if (err && !output) {
-        if (!err.stderr.includes('This video is unavailable') && !err.stderr.includes('Private video')) {
+        const err_stderr = err.stderr || '';
+        const err_stdout = err.stdout || '';
+        if (!err_stdout && !err_stderr.includes('This video is unavailable') && !err_stderr.includes('Private video')) {
             return null;
         }
-        logger.info('An error was encountered with at least one video, backup method will be used.')
-        try {
-            split_output = err.stdout.split(/\r\n|\r|\n/);
-        } catch (e) {
-            logger.error('Backup method failed. See error below:');
-            logger.error(e);
+        if (err_stdout) {
+            logger.info('An error was encountered with at least one video, attempting to parse partial stdout JSON.');
+            raw_lines = err_stdout.split(/\r\n|\r|\n/);
+        } else {
             return null;
         }
-    } else if (output.length === 0 || (output.length === 1 && output[0].length === 0)) {
+    } else if (!output || output.length === 0 || (Array.isArray(output) && output.length === 1 && output[0].length === 0)) {
         // output is '' or ['']
         return [];
     } else {
-        for (const output_item of output) {
-            // we have to do this because sometimes there will be leading characters before the actual json
-            const start_idx = output_item.indexOf('{"');
-            const clean_output = output_item.slice(start_idx, output_item.length);
-            split_output.push(clean_output);
+        raw_lines = Array.isArray(output) ? output : String(output).split(/\r\n|\r|\n/);
+    }
+
+    const parsed_items = [];
+    for (const raw_line of raw_lines) {
+        if (!raw_line || typeof raw_line !== 'string') continue;
+        const trimmed = raw_line.trim();
+        if (!trimmed) continue;
+
+        // yt-dlp may emit warnings or status lines on stdout alongside JSON objects;
+        // locate the first JSON object start and skip non-JSON lines gracefully.
+        const start_idx = trimmed.indexOf('{"');
+        if (start_idx === -1) {
+            logger.debug(`Skipping non-JSON yt-dlp output line: ${trimmed.substring(0, 120)}`);
+            continue;
+        }
+        const candidate = trimmed.slice(start_idx);
+        try {
+            parsed_items.push(JSON.parse(candidate));
+        } catch (e) {
+            logger.debug(`Failed to parse candidate JSON line from yt-dlp output: ${e.message}`);
         }
     }
 
-    try {
-        return split_output.map(split_output_str => JSON.parse(split_output_str));
-    } catch(e) {
+    if (parsed_items.length === 0 && err) {
         return null;
     }
+
+    return parsed_items;
 }
 
 // objects

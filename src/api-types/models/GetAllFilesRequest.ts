@@ -21,4 +21,12 @@ export type GetAllFilesRequest = {
      * Include if you want to filter by subscription
      */
     sub_id?: string;
+    /**
+     * Include if you want to filter by category UID
+     */
+    category_uid?: string;
+    /**
+     * If true, includes files belonging to hidden categories
+     */
+    include_hidden?: boolean;
 };

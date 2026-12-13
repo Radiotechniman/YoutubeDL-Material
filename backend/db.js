@@ -810,29 +810,33 @@ exports.applyFilterLocalDB = (db_path, filter_obj, operation) => {
         for (let i = 0; i < filter_props.length; i++) {
             const filter_prop = filter_props[i];
             const filter_prop_value = filter_obj[filter_prop];
+            const is_nested = filter_prop.includes('.');
+            const record_val = is_nested ? utils.searchObjectByString(record, filter_prop) : record[filter_prop];
+            const prop_exists = is_nested ? record_val !== undefined : filter_prop in record;
+
             if (filter_prop_value === undefined || filter_prop_value === null) {
-                filtered &= record[filter_prop] === undefined || record[filter_prop] === null;
+                filtered &= record_val === undefined || record_val === null;
             } else {
                 if (typeof filter_prop_value === 'object') {
                     if ('$regex' in filter_prop_value) {
-                        filtered &= (record[filter_prop].search(new RegExp(filter_prop_value['$regex'], filter_prop_value['$options'])) !== -1);
+                        filtered &= (record_val !== undefined && record_val !== null && String(record_val).search(new RegExp(filter_prop_value['$regex'], filter_prop_value['$options'])) !== -1);
                     } else if ('$ne' in filter_prop_value) {
-                        filtered &= filter_prop in record && record[filter_prop] !== filter_prop_value['$ne'];
+                        filtered &= prop_exists && record_val !== filter_prop_value['$ne'];
                     } else if ('$lt' in filter_prop_value) {
-                        filtered &= filter_prop in record && record[filter_prop] < filter_prop_value['$lt'];
+                        filtered &= prop_exists && record_val < filter_prop_value['$lt'];
                     } else if ('$gt' in filter_prop_value) {
-                        filtered &= filter_prop in record && record[filter_prop] > filter_prop_value['$gt'];
+                        filtered &= prop_exists && record_val > filter_prop_value['$gt'];
                     } else if ('$lte' in filter_prop_value) {
-                        filtered &= filter_prop in record && record[filter_prop] <= filter_prop_value['$lt'];
+                        filtered &= prop_exists && record_val <= filter_prop_value['$lte'];
                     } else if ('$gte' in filter_prop_value) {
-                        filtered &= filter_prop in record && record[filter_prop] >= filter_prop_value['$gt'];
+                        filtered &= prop_exists && record_val >= filter_prop_value['$gte'];
+                    } else if ('$in' in filter_prop_value) {
+                        filtered &= Array.isArray(filter_prop_value['$in']) && filter_prop_value['$in'].includes(record_val);
+                    } else if ('$nin' in filter_prop_value) {
+                        filtered &= Array.isArray(filter_prop_value['$nin']) && !filter_prop_value['$nin'].includes(record_val);
                     }
                 } else {
-                    // handle case of nested property check
-                    if (filter_prop.includes('.'))
-                        filtered &= utils.searchObjectByString(record, filter_prop) === filter_prop_value;
-                    else
-                        filtered &= record[filter_prop] === filter_prop_value;
+                    filtered &= record_val === filter_prop_value;
                 }
             }
         }

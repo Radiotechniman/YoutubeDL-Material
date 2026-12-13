@@ -61,12 +61,21 @@ export class EditCategoryDialogComponent implements OnInit {
       value: 'not_equals',
       label: 'not equals'
     },
+    {
+      value: 'regex',
+      label: 'matches regex'
+    },
+    {
+      value: 'not_regex',
+      label: 'does not match regex'
+    }
 
   ];
 
   constructor(@Inject(MAT_DIALOG_DATA) public data: any, private postsService: PostsService) {
     if (this.data) {
-      this.original_category = this.data.category;
+      this.original_category = JSON.parse(JSON.stringify(this.data.category));
+      this.original_category['hidden'] = !!this.original_category['hidden'];
       this.category = JSON.parse(JSON.stringify(this.original_category));
     }
   }
@@ -89,6 +98,8 @@ export class EditCategoryDialogComponent implements OnInit {
       this.updating = false;
       this.original_category = JSON.parse(JSON.stringify(this.category));
       this.postsService.reloadCategories();
+      this.postsService.files_changed.next(true);
+      this.postsService.playlists_changed.next(true);
     }, err => {
       this.updating = false;
       console.error(err);

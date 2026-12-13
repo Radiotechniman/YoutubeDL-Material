@@ -19,10 +19,14 @@
         </div>
     </div>
     <!-- Filters -->
-    <div class="row justify-content-center">
+    <div class="row justify-content-center align-items-center">
         <mat-chip-listbox class="filter-list" [value]="selectedFilters" [multiple]="true" (change)="selectedFiltersChanged($event)">
             <mat-chip-option *ngFor="let filter of fileFilters | keyvalue: originalOrder" [value]="filter.key" [selected]="selectedFilters.includes(filter.key)" color="accent">{{filter.value.label}}</mat-chip-option>
         </mat-chip-listbox>
+        <button *ngIf="hasHiddenCategories()" mat-stroked-button color="accent" style="margin-left: 8px; height: 32px; line-height: 32px;" (click)="toggleShowHiddenCategories()">
+            <mat-icon style="font-size: 18px; height: 18px; width: 18px; margin-right: 4px;">{{showHiddenCategories ? 'visibility' : 'visibility_off'}}</mat-icon>
+            {{showHiddenCategories ? 'Hide hidden' : 'Show hidden'}}
+        </button>
     </div>
 </div>
 <div>

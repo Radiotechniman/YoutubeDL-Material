@@ -245,7 +245,7 @@ exports.collectInfo = async (download_uid) => {
     const useYoutubeDLArchive = config_api.getConfigItem('ytdl_use_youtubedl_archive');
     if (useYoutubeDLArchive && !options.ignoreArchive && info.length === 1) {
         const info_obj = info[0];
-        const exists_in_archive = await archive_api.existsInArchive(info['extractor'], info_obj['id'], type, download['user_uid'], download['sub_id']);
+        const exists_in_archive = await archive_api.existsInArchive(info_obj['extractor'], info_obj['id'], type, download['user_uid'], download['sub_id']);
         if (exists_in_archive) {
             const error = `File '${info_obj['title']}' already exists in archive! Disable the archive or override to continue downloading.`;
             logger.warn(error);
@@ -258,8 +258,17 @@ exports.collectInfo = async (download_uid) => {
 
     let category = null;
 
-    // check if it fits into a category. If so, then get info again using new args
-    if (info.length === 1 || config_api.getConfigItem('ytdl_allow_playlist_categorization')) category = await categories_api.categorize(info);
+    // use explicitly assigned category if provided, otherwise auto-categorize based on rules (title, URL, etc.)
+    if (options && (options.category || options.category_uid)) {
+        category = await categories_api.resolveCategory(options.category || options.category_uid);
+        if (!category) {
+            logger.warn(`Requested category '${options.category || options.category_uid}' could not be found; falling back to automatic categorization.`);
+        }
+    }
+
+    if (!category && (info.length === 1 || config_api.getConfigItem('ytdl_allow_playlist_categorization'))) {
+        category = await categories_api.categorize(info, url);
+    }
 
     // set custom output if the category has one and re-retrieve info so the download manager has the right file name
     if (category && category['custom_output']) {
@@ -278,7 +287,10 @@ exports.collectInfo = async (download_uid) => {
     const files_to_check_for_progress = [];
 
     // store info in download for future use
-    for (let info_obj of info) files_to_check_for_progress.push(utils.removeFileExtension(info_obj['_filename']));
+    for (let info_obj of info) {
+        const info_filename = info_obj['filename'] || info_obj['_filename'];
+        if (info_filename) files_to_check_for_progress.push(utils.removeFileExtension(info_filename));
+    }
 
     const title = info.length > 1 ? info[0]['playlist_title'] || info[0]['playlist'] : info[0]['title'];
     await db_api.updateRecord('download_queue', {uid: download_uid}, {args: args,
@@ -353,7 +365,8 @@ exports.downloadQueuedFile = async(download_uid, customDownloadHandler = null) =
                 }
 
                 // get filepath with no extension
-                const filepath_no_extension = utils.removeFileExtension(output_json['_filename']);
+                const raw_filename = output_json['filename'] || output_json['_filename'];
+                const filepath_no_extension = utils.removeFileExtension(raw_filename);
 
                 const ext = type === 'audio' ? '.mp3' : '.mp4';
                 var full_file_path = filepath_no_extension + ext;
@@ -367,12 +380,12 @@ exports.downloadQueuedFile = async(download_uid, customDownloadHandler = null) =
                 }
 
                 // renames file if necessary due to bug
-                if (!fs.existsSync(output_json['_filename']) && fs.existsSync(output_json['_filename'] + '.webm')) {
+                if (!fs.existsSync(raw_filename) && fs.existsSync(raw_filename + '.webm')) {
                     try {
-                        fs.renameSync(output_json['_filename'] + '.webm', output_json['_filename']);
+                        fs.renameSync(raw_filename + '.webm', raw_filename);
                         logger.info('Renamed ' + file_name + '.webm to ' + file_name);
                     } catch(e) {
-                        logger.error(`Failed to rename file ${output_json['_filename']} to its appropriate extension.`);
+                        logger.error(`Failed to rename file ${raw_filename} to its appropriate extension.`);
                     }
                 }
 
@@ -381,8 +394,8 @@ exports.downloadQueuedFile = async(download_uid, customDownloadHandler = null) =
                         title: output_json['title'],
                         artist: output_json['artist'] ? output_json['artist'] : output_json['uploader']
                     }
-                    let success = NodeID3.write(tags, utils.removeFileExtension(output_json['_filename']) + '.mp3');
-                    if (!success) logger.error('Failed to apply ID3 tag to audio file ' + output_json['_filename']);
+                    let success = NodeID3.write(tags, filepath_no_extension + '.mp3');
+                    if (!success) logger.error('Failed to apply ID3 tag to audio file ' + raw_filename);
                 }
 
                 if (config_api.getConfigItem('ytdl_generate_nfo_files')) {
@@ -466,11 +479,13 @@ exports.generateArgs = async (url, type, options, user_uid = null, simulated = f
     const youtubePassword = options.youtubePassword;
 
     let downloadConfig = null;
-    let qualityPath = (is_audio && !options.skip_audio_args) ? ['-f', 'bestaudio'] : ['-f', 'bestvideo+bestaudio', '--merge-output-format', 'mp4'];
+    let qualityPath = (is_audio && !options.skip_audio_args)
+        ? ['-f', 'bestaudio/best']
+        : ['-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4'];
     const is_youtube = url.includes('youtu');
     if (!is_audio && !is_youtube) {
-        // tiktok videos fail when using the default format
-        qualityPath = null;
+        // some non-youtube sites (e.g. tiktok) only provide combined streams
+        qualityPath = ['--merge-output-format', 'mp4'];
     }
 
     if (customArgs) {
@@ -479,7 +494,9 @@ exports.generateArgs = async (url, type, options, user_uid = null, simulated = f
         if (customQualityConfiguration) {
             qualityPath = ['-f', customQualityConfiguration, '--merge-output-format', 'mp4'];
         } else if (heightParam && heightParam !== '' && !is_audio) {
-            const heightFilter = (maxHeight && default_downloader === 'yt-dlp') ? ['-S', `res:${heightParam}`] : ['-f', `best[height${maxHeight ? '<' : ''}=${heightParam}]+bestaudio`]
+            const heightFilter = (maxHeight && default_downloader === 'yt-dlp')
+                ? ['-S', `res:${heightParam}`]
+                : ['-f', `bestvideo[height${maxHeight ? '<' : ''}=${heightParam}]+bestaudio/best[height${maxHeight ? '<' : ''}=${heightParam}]/best`];
             qualityPath = [...heightFilter, '--merge-output-format', 'mp4'];
         } else if (is_audio) {
             qualityPath = ['--audio-quality', maxBitrate ? maxBitrate : '0']
@@ -489,10 +506,14 @@ exports.generateArgs = async (url, type, options, user_uid = null, simulated = f
             customOutput = options.noRelativePath ? customOutput : path.join(fileFolderPath, customOutput);
             downloadConfig = ['-o', `${customOutput}.%(ext)s`, '--write-info-json', '--print-json'];
         } else {
-            downloadConfig = ['-o', path.join(fileFolderPath, videopath + (is_audio ? '.%(ext)s' : '.mp4')), '--write-info-json', '--print-json'];
+            downloadConfig = ['-o', path.join(fileFolderPath, videopath + '.%(ext)s'), '--write-info-json', '--print-json'];
         }
 
         if (qualityPath) downloadConfig.push(...qualityPath);
+
+        if (!is_audio && default_downloader === 'yt-dlp') {
+            downloadConfig.push('--remux-video', 'mp4');
+        }
 
         if (is_audio && !options.skip_audio_args) {
             downloadConfig.push('-x');

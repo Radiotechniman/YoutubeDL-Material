@@ -1,18 +1,31 @@
-# Fetching our utils
-FROM ubuntu:22.04 AS utils
+# Grab official multi-arch Deno binary (required by modern yt-dlp EJS YouTube challenge solver)
+FROM denoland/deno:bin AS deno-bin
+
+# Fetch TwitchDownloaderCLI
+FROM debian:bookworm-slim AS utils
 ENV DEBIAN_FRONTEND=noninteractive
-# Use script due local build compability
-COPY docker-utils/*.sh .
-RUN chmod +x *.sh
-RUN sh ./ffmpeg-fetch.sh
-RUN sh ./fetch-twitchdownloader.sh
+COPY docker-utils/fetch-twitchdownloader.sh /tmp/fetch-twitchdownloader.sh
+RUN chmod +x /tmp/fetch-twitchdownloader.sh && sh /tmp/fetch-twitchdownloader.sh
 
+# Build Angular 15 frontend (Node 18 is officially supported by Angular 15)
+FROM --platform=${BUILDPLATFORM} node:18-bookworm-slim AS frontend
+WORKDIR /build
+COPY [ "package.json", "package-lock.json", "angular.json", "tsconfig.json", "/build/" ]
+COPY [ "src/", "/build/src/" ]
+RUN npm install --legacy-peer-deps && \
+    npm run build && \
+    ls -al /build/backend/public
 
-# Create our Ubuntu 22.04 with node 16.14.2 (that specific version is required as per: https://stackoverflow.com/a/72855258/8088021)
-# Go to 20.04
-FROM ubuntu:22.04 AS base
-ARG TARGETPLATFORM
+# Install backend production dependencies on Node 20 LTS
+FROM node:20-bookworm-slim AS backend
+WORKDIR /app
+COPY [ "backend/", "/app/" ]
+RUN npm install --omit=dev
+
+# Final runtime image: Node 20 LTS + Python 3 + yt-dlp[default] (with EJS) + Deno + FFmpeg
+FROM node:20-bookworm-slim
 ARG DEBIAN_FRONTEND=noninteractive
+
 ENV UID=1000
 ENV GID=1000
 ENV USER=youtube
@@ -20,78 +33,51 @@ ENV NO_UPDATE_NOTIFIER=true
 ENV PM2_HOME=/app/pm2
 ENV ALLOW_CONFIG_MUTATIONS=true
 ENV npm_config_cache=/app/.npm
+ENV XDG_CACHE_HOME=/app/appdata/.cache
+ENV YTDL_USE_SYSTEM_YTDLP=true
+ENV YTDL_VENV_PATH=/opt/yt-dlp-venv
+ENV PATH="/opt/yt-dlp-venv/bin:${PATH}"
 
-# Use NVM to get specific node version
-ENV NODE_VERSION=16.14.2
-RUN groupadd -g $GID $USER && useradd --system -m -g $USER --uid $UID $USER && \
-    apt update && \
-    apt install -y --no-install-recommends curl ca-certificates tzdata libicu70 libatomic1 && \
-    apt clean && \
+# Replace default node user (UID 1000) with youtube user
+RUN userdel -r node 2>/dev/null || true && \
+    groupdel node 2>/dev/null || true && \
+    groupadd -g $GID $USER && \
+    useradd --system -m -g $USER --uid $UID $USER
+
+# Install runtime dependencies: ffmpeg, python3 + venv, atomicparsley, gosu, libicu (for TwitchDownloaderCLI)
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        tzdata \
+        gosu \
+        ffmpeg \
+        atomicparsley \
+        python3 \
+        python3-venv \
+        python3-pip \
+        libicu72 \
+        libatomic1 && \
+    npm install -g pm2 && \
+    python3 -m venv /opt/yt-dlp-venv && \
+    /opt/yt-dlp-venv/bin/pip install --no-cache-dir --upgrade pip && \
+    /opt/yt-dlp-venv/bin/pip install --no-cache-dir --upgrade "yt-dlp[default]" curl-cffi pycryptodomex && \
+    chown -R $UID:$GID /opt/yt-dlp-venv && \
+    apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-RUN mkdir /usr/local/nvm
-ENV PATH="/usr/local/nvm/versions/node/v${NODE_VERSION}/bin/:${PATH}"
-ENV NVM_DIR=/usr/local/nvm
-RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.5/install.sh | bash
-RUN . "$NVM_DIR/nvm.sh" && nvm install ${NODE_VERSION}
-RUN . "$NVM_DIR/nvm.sh" && nvm use v${NODE_VERSION}
-RUN . "$NVM_DIR/nvm.sh" && nvm alias default v${NODE_VERSION}
+# Copy Deno JS runtime and TwitchDownloaderCLI
+COPY --from=deno-bin /deno /usr/local/bin/deno
+COPY --chown=$UID:$GID --from=utils /usr/local/bin/TwitchDownloaderCLI /usr/local/bin/TwitchDownloaderCLI
 
-# Build frontend
-ARG BUILDPLATFORM
-FROM --platform=${BUILDPLATFORM} node:16 as frontend
-RUN npm install -g @angular/cli
-WORKDIR /build
-COPY [ "package.json", "package-lock.json", "angular.json", "tsconfig.json", "/build/" ]
-COPY [ "src/", "/build/src/" ]
-RUN npm install && \
-    npm run build && \
-    ls -al /build/backend/public
-RUN npm uninstall -g @angular/cli
-RUN rm -rf node_modules
+# Sanity check yt-dlp, deno, and ffmpeg
+RUN yt-dlp --version && deno --version && ffmpeg -version | head -n 1
 
-
-# Install backend deps
-FROM base as backend
 WORKDIR /app
-COPY [ "backend/","/app/" ]
-RUN npm config set strict-ssl false && \
-    npm install --prod && \
-    ls -al
-
-#FROM base as python
-# armv7 need build from source
-#WORKDIR /app
-#COPY docker-utils/GetTwitchDownloader.py .
-#RUN apt update && \
-#    apt install -y --no-install-recommends python3-minimal python-is-python3 python3-pip python3-dev build-essential libffi-dev && \
-#    apt clean && \
-#    rm -rf /var/lib/apt/lists/*
-#RUN pip install PyGithub requests
-#RUN python GetTwitchDownloader.py
-
-# Final image
-FROM base
-RUN npm install -g pm2 && \
-    apt update && \
-    apt install -y --no-install-recommends gosu python3-minimal python-is-python3 python3-pip atomicparsley build-essential && \
-    pip install pycryptodomex && \
-    apt remove -y --purge build-essential && \
-    apt autoremove -y --purge && \
-    apt clean && \
-    rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-# User 1000 already exist from base image
-COPY --chown=$UID:$GID --from=utils [ "/usr/local/bin/ffmpeg", "/usr/local/bin/ffmpeg" ]
-COPY --chown=$UID:$GID --from=utils [ "/usr/local/bin/ffprobe", "/usr/local/bin/ffprobe" ]
-COPY --chown=$UID:$GID --from=utils [ "/usr/local/bin/TwitchDownloaderCLI", "/usr/local/bin/TwitchDownloaderCLI"]
-COPY --chown=$UID:$GID --from=backend ["/app/","/app/"]
-COPY --chown=$UID:$GID --from=frontend [ "/build/backend/public/", "/app/public/" ]
-#COPY --chown=$UID:$GID --from=python ["/app/TwitchDownloaderCLI","/usr/local/bin/TwitchDownloaderCLI"]
-RUN chmod +x /app/fix-scripts/*.sh
-# Add some persistence data
-#VOLUME ["/app/appdata"]
+COPY --chown=$UID:$GID --from=backend /app/ /app/
+COPY --chown=$UID:$GID --from=frontend /build/backend/public/ /app/public/
+RUN chmod +x /app/entrypoint.sh /app/fix-scripts/*.sh
 
 EXPOSE 17442
 ENTRYPOINT [ "/app/entrypoint.sh" ]
-CMD [ "npm","start" ]
+CMD [ "npm", "start" ]

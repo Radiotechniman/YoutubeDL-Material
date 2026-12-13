@@ -26,6 +26,8 @@ function ensureConfigItemsExist() {
 
 function ensureConfigFileExists() {
     if (!fs.existsSync(configPath)) {
+        const path = require('path');
+        fs.mkdirSync(path.dirname(configPath), { recursive: true });
         logger.info('Cannot find config file. Creating one with default values...');
         fs.writeFileSync(configPath, JSON.stringify(DEFAULT_CONFIG, null, 2));
     }
@@ -33,12 +35,13 @@ function ensureConfigFileExists() {
 
 // https://stackoverflow.com/questions/6491463/accessing-nested-javascript-objects-with-string-key
 Object.byString = function(o, s) {
+    if (!o || typeof o !== 'object') return;
     s = s.replace(/\[(\w+)\]/g, '.$1'); // convert indexes to properties
     s = s.replace(/^\./, '');           // strip a leading dot
     var a = s.split('.');
     for (var i = 0, n = a.length; i < n; ++i) {
         var k = a[i];
-        if (k in o) {
+        if (o && typeof o === 'object' && k in o) {
             o = o[k];
         } else {
             return;
@@ -73,6 +76,7 @@ exports.configExistsCheck = () => {
 */
 exports.getConfigFile = () => {
     try {
+        ensureConfigFileExists();
         let raw_data = fs.readFileSync(configPath);
         let parsed_data = JSON.parse(raw_data);
         return parsed_data;

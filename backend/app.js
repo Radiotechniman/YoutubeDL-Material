@@ -450,15 +450,17 @@ async function getLatestVersion() {
 
 async function killAllDownloads() {
     const lookupAsync = promisify(ps.lookup);
-    let resultList = null;
+    let resultList = [];
 
     try {
-        resultList = await lookupAsync({
-            command: 'youtube-dl'
-        });
+        const commands = ['youtube-dl', 'yt-dlp'];
+        for (const command of commands) {
+            const matches = await lookupAsync({ command });
+            if (Array.isArray(matches)) resultList = resultList.concat(matches);
+        }
     } catch (err) {
         // failed to get list of processes
-        logger.error('Failed to get a list of running youtube-dl processes.');
+        logger.error('Failed to get a list of running youtube-dl/yt-dlp processes.');
         logger.error(err);
         return {
             details: err,
@@ -466,7 +468,7 @@ async function killAllDownloads() {
         };
     }
 
-    // processes that contain the string 'youtube-dl' in the name will be looped
+    // processes that contain the string 'youtube-dl' or 'yt-dlp' in the name will be looped
     resultList.forEach(function( process ){
         if (process) {
             ps.kill(process.pid, 'SIGKILL', function( err ) {
@@ -618,7 +620,10 @@ app.use(function(req, res, next) {
         next();
     } else {
         logger.verbose(`Rejecting request - invalid API use for endpoint: ${req.path}. API key received: ${req.query.apiKey}`);
-        req.socket.end();
+        res.status(401).json({
+            success: false,
+            error: 'Unauthorized: invalid or missing apiKey'
+        });
     }
 });
 
@@ -717,6 +722,90 @@ app.post('/api/testConnectionString', optionalJwt, async (req, res) => {
     res.send({success: success, error: error});
 });
 
+function getRequestBaseURL(req) {
+    const host = req.get('host');
+    if (host) {
+        const forwardedProto = req.headers['x-forwarded-proto'];
+        const proto = forwardedProto ? forwardedProto.split(',')[0].trim() : req.protocol;
+        return `${proto}://${host}`;
+    }
+    return utils.getBaseURL();
+}
+
+function appendAuthQuery(urlStr, req) {
+    const params = [];
+    if (req.query && req.query.apiKey) {
+        params.push(`apiKey=${encodeURIComponent(req.query.apiKey)}`);
+    }
+    if (req.query && req.query.jwt) {
+        params.push(`jwt=${encodeURIComponent(req.query.jwt)}`);
+    }
+    if (params.length === 0) return urlStr;
+    const sep = urlStr.includes('?') ? '&' : '?';
+    return `${urlStr}${sep}${params.join('&')}`;
+}
+
+function getDownloadStatusString(download) {
+    if (!download) return 'unknown';
+    if (download.cancelled) return 'cancelled';
+    if (download.error) return 'error';
+    if (download.finished) return 'finished';
+    if (download.paused) return 'paused';
+    if (download.step_index === 1) return 'collecting_info';
+    if (download.step_index === 2) return 'downloading';
+    return 'queued';
+}
+
+async function buildDownloadApiResponse(download, req) {
+    const baseURL = getRequestBaseURL(req);
+    const status = getDownloadStatusString(download);
+    const statusUrl = appendAuthQuery(`${baseURL}/api/download/${encodeURIComponent(download.uid)}`, req);
+
+    const files = [];
+    if (download.finished && Array.isArray(download.file_uids) && download.file_uids.length > 0) {
+        for (const file_uid of download.file_uids) {
+            const file_obj = await files_api.getVideo(file_uid);
+            if (!file_obj) continue;
+            const file_type = file_obj.isAudio ? 'audio' : 'video';
+            files.push({
+                uid: file_obj.uid,
+                title: file_obj.title,
+                type: file_type,
+                size: file_obj.size,
+                category: file_obj.category || null,
+                fileUrl: appendAuthQuery(`${baseURL}/api/downloadFile/${encodeURIComponent(file_obj.uid)}`, req),
+                streamUrl: appendAuthQuery(`${baseURL}/api/stream?uid=${encodeURIComponent(file_obj.uid)}&type=${file_type}`, req),
+                playerUrl: `${baseURL}/#/player;uid=${encodeURIComponent(file_obj.uid)};type=${file_type}`
+            });
+        }
+    }
+
+    const primaryFile = files.length > 0 ? files[0] : null;
+    const response = {
+        success: true,
+        uid: download.uid,
+        status: status,
+        type: download.type,
+        url: download.url,
+        title: download.title || (primaryFile ? primaryFile.title : null),
+        percent_complete: download.percent_complete !== null && download.percent_complete !== undefined ? Number(download.percent_complete) : null,
+        category: download.category || (primaryFile ? primaryFile.category : null),
+        error: download.error || null,
+        finished: !!download.finished,
+        statusUrl: statusUrl,
+        download: download
+    };
+
+    if (primaryFile) {
+        response.fileUrl = primaryFile.fileUrl;
+        response.streamUrl = primaryFile.streamUrl;
+        response.playerUrl = primaryFile.playerUrl;
+        response.files = files;
+    }
+
+    return response;
+}
+
 app.post('/api/downloadFile', optionalJwt, async function(req, res) {
     req.setTimeout(0); // remove timeout in case of long videos
     const url = req.body.url;
@@ -728,12 +817,14 @@ app.post('/api/downloadFile', optionalJwt, async function(req, res) {
         customOutput: req.body.customOutput,
         selectedHeight: req.body.selectedHeight,
         maxHeight: req.body.maxHeight,
+        maxBitrate: req.body.maxBitrate,
         customQualityConfiguration: req.body.customQualityConfiguration,
         youtubeUsername: req.body.youtubeUsername,
         youtubePassword: req.body.youtubePassword,
         ui_uid: req.body.ui_uid,
         cropFileSettings: req.body.cropFileSettings,
-        ignoreArchive: req.body.ignoreArchive
+        ignoreArchive: req.body.ignoreArchive,
+        category: req.body.category || req.body.category_uid || null
     };
 
     const download = await downloader_api.createDownload(url, type, options, user_uid);
@@ -743,6 +834,117 @@ app.post('/api/downloadFile', optionalJwt, async function(req, res) {
     } else {
         res.sendStatus(500);
     }
+});
+
+// Start a download via GET request and return JSON with status and links
+app.get('/api/download', optionalJwt, async function(req, res) {
+    const url = req.query.url ? String(req.query.url).trim() : '';
+    if (!url) {
+        res.status(400).json({
+            success: false,
+            error: 'Missing required query parameter: url'
+        });
+        return;
+    }
+
+    const rawType = req.query.type ? String(req.query.type).toLowerCase() : 'video';
+    if (rawType !== 'video' && rawType !== 'audio') {
+        res.status(400).json({
+            success: false,
+            error: "Invalid query parameter: type must be 'video' or 'audio'"
+        });
+        return;
+    }
+
+    const user_uid = req.isAuthenticated() ? req.user.uid : null;
+    const categoryParam = req.query.category || req.query.category_uid || null;
+    const resolvedCategory = categoryParam ? await categories_api.resolveCategory(categoryParam) : null;
+
+    const options = {
+        customArgs: req.query.customArgs || undefined,
+        additionalArgs: req.query.additionalArgs || undefined,
+        customOutput: req.query.customOutput || undefined,
+        selectedHeight: req.query.selectedHeight || undefined,
+        maxHeight: req.query.maxHeight || undefined,
+        maxBitrate: req.query.maxBitrate || undefined,
+        customQualityConfiguration: req.query.customQualityConfiguration || undefined,
+        ignoreArchive: req.query.ignoreArchive === 'true',
+        category: resolvedCategory ? resolvedCategory.uid : (categoryParam || null)
+    };
+
+    const download = await downloader_api.createDownload(url, rawType, options, user_uid);
+    if (!download) {
+        res.status(500).json({
+            success: false,
+            error: 'Failed to create download'
+        });
+        return;
+    }
+
+    if (resolvedCategory) {
+        download.category = { name: resolvedCategory.name, uid: resolvedCategory.uid };
+        await db_api.updateRecord('download_queue', {uid: download.uid}, {category: download.category});
+    }
+
+    const payload = await buildDownloadApiResponse(download, req);
+    res.json(payload);
+});
+
+// Get download status and resulting file links via GET request
+app.get('/api/download/:uid', optionalJwt, async function(req, res) {
+    const download_uid = req.params.uid;
+    const download = await db_api.getRecord('download_queue', {uid: download_uid});
+    if (!download) {
+        res.status(404).json({
+            success: false,
+            error: 'Download not found'
+        });
+        return;
+    }
+
+    const payload = await buildDownloadApiResponse(download, req);
+    res.json(payload);
+});
+
+// Download a finished file directly via GET request
+app.get('/api/downloadFile/:uid', optionalJwt, async function(req, res) {
+    const uid = req.params.uid;
+    const uuid = req.query.uuid ? req.query.uuid : (req.user ? req.user.uid : null);
+    const multiUserMode = config_api.getConfigItem('ytdl_multi_user_mode');
+
+    const file_obj = await files_api.getVideo(uid);
+    if (!file_obj) {
+        res.status(404).json({
+            success: false,
+            error: 'File not found'
+        });
+        return;
+    }
+
+    if (multiUserMode && file_obj.user_uid && file_obj.user_uid !== uuid && !file_obj.sharingEnabled) {
+        res.sendStatus(403);
+        return;
+    }
+
+    let file_path_to_download = file_obj.path;
+    if (!path.isAbsolute(file_path_to_download)) {
+        file_path_to_download = path.join(__dirname, file_path_to_download);
+    }
+
+    if (!fs.existsSync(file_path_to_download)) {
+        res.status(404).json({
+            success: false,
+            error: 'File missing on disk'
+        });
+        return;
+    }
+
+    res.download(file_path_to_download, path.basename(file_path_to_download), function (err) {
+        if (err && !res.headersSent) {
+            logger.error(err);
+            res.sendStatus(500);
+        }
+    });
 });
 
 app.post('/api/killAllDownloads', optionalJwt, async function(req, res) {
@@ -774,6 +976,7 @@ app.post('/api/generateArgs', optionalJwt, async function(req, res) {
 // gets all download mp3s
 app.get('/api/getMp3s', optionalJwt, async function(req, res) {
     // TODO: simplify
+    const include_hidden = req.query.include_hidden === 'true';
     let mp3s = await db_api.getRecords('files', {isAudio: true});
     let playlists = await db_api.getRecords('playlists');
     const is_authenticated = req.isAuthenticated();
@@ -784,7 +987,7 @@ app.get('/api/getMp3s', optionalJwt, async function(req, res) {
         playlists = await db_api.getRecords('playlists', {user_uid: req.user.uid}); // TODO: remove?
     }
 
-    mp3s = JSON.parse(JSON.stringify(mp3s));
+    mp3s = await files_api.filterOutHiddenFiles(JSON.parse(JSON.stringify(mp3s)), include_hidden);
 
     res.send({
         mp3s: mp3s,
@@ -794,6 +997,7 @@ app.get('/api/getMp3s', optionalJwt, async function(req, res) {
 
 // gets all download mp4s
 app.get('/api/getMp4s', optionalJwt, async function(req, res) {
+    const include_hidden = req.query.include_hidden === 'true';
     let mp4s = await db_api.getRecords('files', {isAudio: false});
     let playlists = await db_api.getRecords('playlists');
 
@@ -805,7 +1009,7 @@ app.get('/api/getMp4s', optionalJwt, async function(req, res) {
         playlists = await db_api.getRecords('playlists', {user_uid: req.user.uid}); // TODO: remove?
     }
 
-    mp4s = JSON.parse(JSON.stringify(mp4s));
+    mp4s = await files_api.filterOutHiddenFiles(JSON.parse(JSON.stringify(mp4s)), include_hidden);
 
     res.send({
         mp4s: mp4s,
@@ -844,9 +1048,11 @@ app.post('/api/getAllFiles', optionalJwt, async function (req, res) {
     const file_type_filter = req.body.file_type_filter;
     const favorite_filter = req.body.favorite_filter;
     const sub_id = req.body.sub_id;
+    const category_uid = req.body.category_uid || null;
+    const include_hidden = !!req.body.include_hidden;
     const uuid = req.isAuthenticated() ? req.user.uid : null;
 
-    const {files, file_count} = await files_api.getAllFiles(sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid);
+    const {files, file_count} = await files_api.getAllFiles(sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid, category_uid, include_hidden);
 
     res.send({
         files: files,
@@ -1026,6 +1232,14 @@ app.post('/api/incrementViewCount', async (req, res) => {
 
 // categories
 
+app.get('/api/categories', optionalJwt, async (req, res) => {
+    let categories = await db_api.getRecords('categories');
+    if (req.query.include_hidden === 'false') {
+        categories = categories.filter(c => !c.hidden);
+    }
+    res.json({success: true, categories: categories});
+});
+
 app.post('/api/getAllCategories', optionalJwt, async (req, res) => {
     const categories = await db_api.getRecords('categories');
     res.send({categories: categories});
@@ -1036,8 +1250,9 @@ app.post('/api/createCategory', optionalJwt, async (req, res) => {
     const new_category = {
         name: name,
         uid: uuid(),
-        rules: [],
-        custom_output: ''
+        rules: Array.isArray(req.body.rules) ? req.body.rules : [],
+        custom_output: req.body.custom_output || '',
+        hidden: !!req.body.hidden
     };
 
     await db_api.insertRecordIntoTable('categories', new_category);
@@ -1291,10 +1506,11 @@ app.post('/api/getPlaylist', optionalJwt, async (req, res) => {
 app.post('/api/getPlaylists', optionalJwt, async (req, res) => {
     const uuid = req.isAuthenticated() ? req.user.uid : null;
     const include_categories = req.body.include_categories;
+    const include_hidden = !!req.body.include_hidden;
 
     let playlists = await db_api.getRecords('playlists', {user_uid: uuid});
     if (include_categories) {
-        const categories = await categories_api.getCategoriesAsPlaylists();
+        const categories = await categories_api.getCategoriesAsPlaylists(include_hidden);
         if (categories) {
             playlists = playlists.concat(categories);
         }
@@ -1864,7 +2080,7 @@ app.post('/api/clearAllLogs', optionalJwt, async function(req, res) {
     const result = await downloader_api.getVideoInfoByURL(url);
     res.send({
         result: result && result.length === 1 ? result[0] : null,
-        success: result && result.length === 0
+        success: !!(result && result.length === 1)
     })
 });
 
@@ -2062,8 +2278,10 @@ app.get('/api/rss', async function (req, res) {
     const favorite_filter = req.query.favorite_filter === 'true';
     const sub_id = req.query.sub_id ? decodeURIComponent(req.query.sub_id) : null;
     const uuid = req.query.uuid ? decodeURIComponent(req.query.uuid) : null;
+    const category_uid = req.query.category_uid ? decodeURIComponent(req.query.category_uid) : null;
+    const include_hidden = req.query.include_hidden === 'true';
 
-    const {files} = await files_api.getAllFiles(sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid);
+    const {files} = await files_api.getAllFiles(sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid, category_uid, include_hidden);
 
     const feed = new Feed({
             title: 'Downloads',

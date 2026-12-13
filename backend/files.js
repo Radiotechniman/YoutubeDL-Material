@@ -5,6 +5,7 @@ const { v4: uuid } = require('uuid');
 const config_api = require('./config');
 const db_api = require('./db');
 const archive_api = require('./archive');
+const categories_api = require('./categories');
 const utils = require('./utils')
 const logger = require('./logger');
 
@@ -57,11 +58,13 @@ function generateFileObject(file_path, type) {
     const jsonobj = utils.getJSON(file_path, type);
     if (!jsonobj) {
         return null;
-    } else if (!jsonobj['_filename']) {
+    }
+    const json_filename = jsonobj['_filename'] || jsonobj['filename'] || file_path;
+    if (!json_filename) {
         logger.error(`Failed to get filename from info JSON! File ${jsonobj['title']} could not be added.`);
         return null;
     }
-    const true_file_path = utils.getTrueFileName(jsonobj['_filename'], type);
+    const true_file_path = utils.getTrueFileName(json_filename, type);
     // console.
     const stats = fs.statSync(true_file_path);
 
@@ -321,7 +324,14 @@ exports.getVideo = async (file_uid) => {
     return await db_api.getRecord('files', {uid: file_uid});
 }
 
-exports.getAllFiles = async (sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid) => {
+exports.filterOutHiddenFiles = async (files, include_hidden = false) => {
+    if (include_hidden || !Array.isArray(files) || files.length === 0) return files;
+    const hidden_uids = await categories_api.getHiddenCategoryUIDs();
+    if (hidden_uids.size === 0) return files;
+    return files.filter(file => !(file && file.category && hidden_uids.has(file.category.uid)));
+}
+
+exports.getAllFiles = async (sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid, category_uid = null, include_hidden = false) => {
     const filter_obj = {user_uid: uuid};
     const regex = true;
     if (text_search) {
@@ -338,6 +348,15 @@ exports.getAllFiles = async (sort, range, text_search, file_type_filter, favorit
 
     if (sub_id) {
         filter_obj['sub_id'] = sub_id;
+    }
+
+    if (category_uid) {
+        filter_obj['category.uid'] = category_uid;
+    } else if (!include_hidden) {
+        const hidden_uids = await categories_api.getHiddenCategoryUIDs();
+        if (hidden_uids.size > 0) {
+            filter_obj['category.uid'] = {$nin: Array.from(hidden_uids)};
+        }
     }
 
     if (file_type_filter === 'audio_only') filter_obj['isAudio'] = true;

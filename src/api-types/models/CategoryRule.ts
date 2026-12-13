@@ -19,6 +19,8 @@ export namespace CategoryRule {
         NOT_INCLUDES = 'not_includes',
         EQUALS = 'equals',
         NOT_EQUALS = 'not_equals',
+        REGEX = 'regex',
+        NOT_REGEX = 'not_regex',
     }
 
 

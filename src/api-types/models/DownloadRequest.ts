@@ -49,4 +49,8 @@ export type DownloadRequest = {
      * If using youtube-dl archive, download will ignore it
      */
     ignoreArchive?: boolean;
+    /**
+     * Optional category UID or name to assign to the download
+     */
+    category?: string;
 };

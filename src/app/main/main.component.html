@@ -91,6 +91,15 @@
                     Cancel
                 </ng-container>
             </button>
+            <mat-form-field *ngIf="postsService.categories && postsService.categories.length > 0" color="accent" style="margin-left: 16px; width: 180px;">
+                <mat-label i18n="Category">Category</mat-label>
+                <mat-select [ngModelOptions]="{standalone: true}" [(ngModel)]="selectedCategory">
+                    <mat-option [value]="''">Auto (rules)</mat-option>
+                    <mat-option *ngFor="let category of postsService.categories" [value]="category.uid">
+                        {{category.name}}
+                    </mat-option>
+                </mat-select>
+            </mat-form-field>
         </mat-card-actions>
     </mat-card>
 </div>
