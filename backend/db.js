@@ -70,6 +70,7 @@ const tables = {
 }
 
 const tables_list = Object.keys(tables);
+const USER_DATA_TABLES = ['files', 'playlists', 'categories', 'subscriptions', 'users', 'archives'];
 
 let using_local_db = null; 
 
@@ -843,6 +844,179 @@ exports.applyFilterLocalDB = (db_path, filter_obj, operation) => {
         return filtered;
     });
     return return_val;
+}
+
+exports.hasLocalDBData = () => {
+    if (!local_db) return false;
+    for (const table of USER_DATA_TABLES) {
+        const records = local_db.get(table).value();
+        if (Array.isArray(records) && records.length > 0) return true;
+    }
+    return false;
+}
+
+function sanitizeRecordsForLocalDB(records) {
+    if (!Array.isArray(records)) return [];
+    return records.map(rec => {
+        const copy = JSON.parse(JSON.stringify(rec));
+        if (copy && '_id' in copy) delete copy._id;
+        return copy;
+    });
+}
+
+function tableMapHasData(table_to_records) {
+    if (!table_to_records || typeof table_to_records !== 'object') return false;
+    for (const table of tables_list) {
+        if (table === 'test') continue;
+        if (Array.isArray(table_to_records[table]) && table_to_records[table].length > 0) return true;
+    }
+    return false;
+}
+
+exports.importTableMapToLocalDB = async (table_to_records) => {
+    using_local_db = true;
+    let total_records = 0;
+    const counts = {};
+    for (const table of tables_list) {
+        const cleaned = sanitizeRecordsForLocalDB(table_to_records[table]);
+        if (cleaned.length === 0) continue;
+        local_db.assign({[table]: []}).write();
+        await exports.bulkInsertRecordsIntoTable(table, cleaned);
+        counts[table] = cleaned.length;
+        total_records += cleaned.length;
+    }
+    return { total_records, counts };
+}
+
+async function readAllTablesFromMongo(connection_string, max_attempts = 5) {
+    let last_err = null;
+    for (let attempt = 1; attempt <= max_attempts; attempt++) {
+        const client = new MongoClient(connection_string, {
+            useNewUrlParser: true,
+            useUnifiedTopology: true,
+            serverSelectionTimeoutMS: 3000,
+            connectTimeoutMS: 3000
+        });
+        try {
+            await client.connect();
+            const remote_db = client.db('ytdl_material');
+            const table_to_records = {};
+            for (const table of tables_list) {
+                if (table === 'test') continue;
+                table_to_records[table] = await remote_db.collection(table).find().toArray();
+            }
+            return table_to_records;
+        } catch (err) {
+            last_err = err;
+            const msg = String(err && err.message || '');
+            // Fail fast when host does not exist (e.g. normal startup without MongoDB container)
+            if (msg.includes('ENOTFOUND') || msg.includes('getaddrinfo')) {
+                throw err;
+            }
+            if (attempt < max_attempts) {
+                logger.info(`Waiting for MongoDB to become ready for migration (attempt ${attempt}/${max_attempts})...`);
+                await utils.wait(2000);
+            }
+        } finally {
+            try { await client.close(); } catch (e) {}
+        }
+    }
+    throw last_err;
+}
+
+function findLatestBackupFile() {
+    const backup_dir = path.join('appdata', 'db_backup');
+    if (!fs.existsSync(backup_dir)) return null;
+    const files = fs.readdirSync(backup_dir)
+        .filter(name => name.endsWith('.bak') && (name.startsWith('remote_db.json.') || name.startsWith('local_db.json.')))
+        .map(name => {
+            const full_path = path.join(backup_dir, name);
+            const stat = fs.statSync(full_path);
+            return { name, full_path, mtimeMs: stat.mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return files.length > 0 ? files[0] : null;
+}
+
+/**
+ * Safely and automatically migrates existing data into local_db.json on startup when running in local DB mode:
+ *  1. Never overwrites existing data in local_db.json and never modifies/deletes anything in MongoDB.
+ *  2. If MongoDB was previously used (or ytdl_mongodb_connection_string is configured) and is reachable,
+ *     creates a safety backup in appdata/db_backup/ and copies all tables into local_db.json.
+ *  3. Otherwise, if a non-empty DB backup exists in appdata/db_backup/, imports the newest backup into local_db.json.
+ *  4. Returns { migrated: boolean, source?: 'mongodb'|'backup', counts?: object, backup_file?: string }.
+ */
+exports.autoMigrateToLocalDB = async ({ should_try_mongo = false, connection_string = null, mongo_reader = null } = {}) => {
+    using_local_db = true;
+
+    const already_migrated = exports.db && exports.db.get('mongo_to_local_migration_complete').value();
+    if (already_migrated) {
+        logger.verbose('Auto-migration to local DB already completed previously; skipping.');
+        return { migrated: false, reason: 'already_migrated' };
+    }
+
+    if (exports.hasLocalDBData()) {
+        logger.verbose('Local DB already contains data; skipping automatic migration to prevent overwriting.');
+        if (exports.db) exports.db.set('mongo_to_local_migration_complete', true).write();
+        return { migrated: false, reason: 'local_db_not_empty' };
+    }
+
+    // 1. Try read-only migration from MongoDB if indicated
+    const mongo_uri = connection_string || process.env.ytdl_mongodb_connection_string || config_api.getConfigItem('ytdl_mongodb_connection_string');
+    if (should_try_mongo && mongo_uri) {
+        logger.info('Local DB is empty and previous MongoDB configuration was detected. Attempting automatic read-only migration from MongoDB...');
+        try {
+            const reader = mongo_reader || readAllTablesFromMongo;
+            const table_to_records = await reader(mongo_uri);
+            if (tableMapHasData(table_to_records)) {
+                const backup_dir = path.join('appdata', 'db_backup');
+                fs.ensureDirSync(backup_dir);
+                const backup_file_name = `remote_db.json.${Date.now()/1000}.bak`;
+                const backup_path = path.join(backup_dir, backup_file_name);
+                const sanitized_backup = {};
+                for (const table of tables_list) {
+                    sanitized_backup[table] = sanitizeRecordsForLocalDB(table_to_records[table]);
+                }
+                fs.writeJsonSync(backup_path, sanitized_backup);
+                logger.info(`Saved read-only MongoDB safety backup to ${backup_path}`);
+
+                const { counts, total_records } = await exports.importTableMapToLocalDB(sanitized_backup);
+                if (exports.db) {
+                    exports.db.set('mongo_to_local_migration_complete', true).write();
+                    exports.db.set('simplified_db_migration_complete', true).write();
+                    exports.db.set('new_db_system_migration_complete', true).write();
+                }
+                logger.info(`Automatically migrated ${total_records} record(s) from MongoDB to Local DB: ${JSON.stringify(counts)}`);
+                return { migrated: true, source: 'mongodb', counts, backup_file: backup_file_name };
+            } else {
+                logger.info('Connected to MongoDB, but no existing records were found to migrate.');
+            }
+        } catch (err) {
+            logger.warn(`Could not reach MongoDB for automatic migration (${err.message}). Checking local backups next...`);
+        }
+    }
+
+    // 2. Fallback: import latest non-empty .bak file from appdata/db_backup/
+    const latest_backup = findLatestBackupFile();
+    if (latest_backup) {
+        try {
+            const backup_data = fs.readJSONSync(latest_backup.full_path);
+            if (tableMapHasData(backup_data)) {
+                const { counts, total_records } = await exports.importTableMapToLocalDB(backup_data);
+                if (exports.db) {
+                    exports.db.set('mongo_to_local_migration_complete', true).write();
+                    exports.db.set('simplified_db_migration_complete', true).write();
+                    exports.db.set('new_db_system_migration_complete', true).write();
+                }
+                logger.info(`Automatically migrated ${total_records} record(s) from backup '${latest_backup.name}' to Local DB: ${JSON.stringify(counts)}`);
+                return { migrated: true, source: 'backup', counts, backup_file: latest_backup.name };
+            }
+        } catch (err) {
+            logger.warn(`Failed to read backup '${latest_backup.name}' during automatic migration: ${err.message}`);
+        }
+    }
+
+    return { migrated: false, reason: 'no_source_found' };
 }
 
 // should only be used for tests

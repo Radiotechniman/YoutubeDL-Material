@@ -230,4 +230,97 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
             assert.strictEqual(allPlaylists.length, 2);
         });
     });
+
+    describe('Automatic safe DB migration to Local DB', function () {
+        beforeEach(async function () {
+            await db_api.removeAllRecords();
+            if (db_api.db) {
+                db_api.db.set('mongo_to_local_migration_complete', false).write();
+                db_api.db.set('new_db_system_migration_complete', false).write();
+            }
+            await fs.remove(path.join('appdata', 'db_backup'));
+        });
+
+        after(async function () {
+            await fs.remove(path.join('appdata', 'db_backup'));
+        });
+
+        it('migrates records from MongoDB read-only, creates a safety backup, strips _id, and is idempotent', async function () {
+            const fakeMongoData = {
+                files: [{ _id: '507f1f77bcf86cd799439011', uid: 'f1', title: 'Old Mongo Video', isAudio: false }],
+                categories: [{ _id: '507f1f77bcf86cd799439012', uid: 'c1', name: 'Old Cat', rules: [], hidden: false }],
+                playlists: [],
+                subscriptions: [],
+                downloads: [],
+                users: [],
+                roles: [],
+                download_queue: [],
+                tasks: [],
+                notifications: [],
+                archives: []
+            };
+
+            const res = await db_api.autoMigrateToLocalDB({
+                should_try_mongo: true,
+                connection_string: 'mongodb://fake-host:27017',
+                mongo_reader: async () => fakeMongoData
+            });
+
+            assert.strictEqual(res.migrated, true);
+            assert.strictEqual(res.source, 'mongodb');
+            assert.strictEqual(res.counts.files, 1);
+            assert.strictEqual(res.counts.categories, 1);
+            assert(res.backup_file && fs.existsSync(path.join('appdata', 'db_backup', res.backup_file)));
+
+            const migratedFile = await db_api.getRecord('files', { uid: 'f1' });
+            assert(migratedFile && migratedFile.title === 'Old Mongo Video');
+            assert.strictEqual('_id' in migratedFile, false);
+            assert.strictEqual(db_api.db.get('mongo_to_local_migration_complete').value(), true);
+            assert.strictEqual(db_api.db.get('new_db_system_migration_complete').value(), true);
+
+            // Second run must skip and never overwrite
+            const secondRun = await db_api.autoMigrateToLocalDB({
+                should_try_mongo: true,
+                connection_string: 'mongodb://fake-host:27017',
+                mongo_reader: async () => { throw new Error('Should not be called again'); }
+            });
+            assert.strictEqual(secondRun.migrated, false);
+            assert.strictEqual(secondRun.reason, 'already_migrated');
+        });
+
+        it('falls back to latest backup in appdata/db_backup/ when MongoDB is unreachable', async function () {
+            const backupDir = path.join('appdata', 'db_backup');
+            await fs.ensureDir(backupDir);
+            await fs.writeJson(path.join(backupDir, 'remote_db.json.1700000000.bak'), {
+                files: [{ uid: 'bak-f1', title: 'Restored From Backup', isAudio: false }],
+                categories: [{ uid: 'bak-c1', name: 'Backup Cat', rules: [], hidden: true }]
+            });
+
+            const res = await db_api.autoMigrateToLocalDB({
+                should_try_mongo: true,
+                connection_string: 'mongodb://unreachable:27017',
+                mongo_reader: async () => { throw new Error('connect ECONNREFUSED'); }
+            });
+
+            assert.strictEqual(res.migrated, true);
+            assert.strictEqual(res.source, 'backup');
+            const restored = await db_api.getRecord('files', { uid: 'bak-f1' });
+            assert(restored && restored.title === 'Restored From Backup');
+        });
+
+        it('never overwrites existing Local DB data', async function () {
+            await db_api.insertRecordIntoTable('files', { uid: 'existing-1', title: 'Keep Me', isAudio: false });
+
+            const res = await db_api.autoMigrateToLocalDB({
+                should_try_mongo: true,
+                connection_string: 'mongodb://fake:27017',
+                mongo_reader: async () => ({ files: [{ uid: 'mongo-1', title: 'Do Not Overwrite' }] })
+            });
+
+            assert.strictEqual(res.migrated, false);
+            assert.strictEqual(res.reason, 'local_db_not_empty');
+            const kept = await db_api.getRecord('files', { uid: 'existing-1' });
+            assert(kept && kept.title === 'Keep Me');
+        });
+    });
 });

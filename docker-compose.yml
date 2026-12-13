@@ -7,6 +7,7 @@ services:
     container_name: youtubedl-material
     environment:
       ytdl_use_local_db: 'true'
+      ytdl_mongodb_connection_string: 'mongodb://ytdl-mongo-db:27017'
       write_ytdl_config: 'true'
       YTDL_USE_SYSTEM_YTDLP: 'true'
     restart: unless-stopped
@@ -18,3 +19,21 @@ services:
       - ./users:/app/users
     ports:
       - "8998:17442"
+
+  # Optional one-time migration helper for existing MongoDB installs (./db):
+  #   1. Run once: docker compose --profile migrate up -d --build
+  #      (ytdl_material automatically reads MongoDB read-only, saves a backup,
+  #       and migrates all records into ./appdata/local_db.json)
+  #   2. After startup completes, remove MongoDB permanently:
+  #      docker compose up -d --remove-orphans
+  ytdl-mongo-db:
+    profiles:
+      - migrate
+    # If you are using a Raspberry Pi, use mongo:4.4.18
+    image: mongo:4
+    logging:
+      driver: "none"
+    container_name: mongo-db
+    restart: "no"
+    volumes:
+      - ./db/:/data/db

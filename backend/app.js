@@ -495,7 +495,10 @@ async function setPortItemFromENV() {
     return true;
 }
 
+let had_remote_db_configured_before_env = false;
+
 async function setAndLoadConfig() {
+    had_remote_db_configured_before_env = config_api.getConfigItem('ytdl_use_local_db') === false;
     await setConfigFromEnv();
     await loadConfig();
 }
@@ -517,9 +520,15 @@ async function setConfigFromEnv() {
 async function loadConfig() {
     loadConfigValues();
 
-    // connect to DB
-    if (!config_api.getConfigItem('ytdl_use_local_db'))
+    // connect to DB (or sync local DB mode and auto-migrate existing data safely)
+    if (!config_api.getConfigItem('ytdl_use_local_db')) {
         await db_api.connectToDB();
+    } else {
+        db_api.setLocalDBMode(true);
+        const previously_migrated_to_db = !!db.get('new_db_system_migration_complete').value();
+        const should_try_mongo = had_remote_db_configured_before_env || !!process.env.ytdl_mongodb_connection_string || previously_migrated_to_db;
+        await db_api.autoMigrateToLocalDB({ should_try_mongo });
+    }
     db_api.database_initialized = true;
     db_api.database_initialized_bs.next(true);
 
