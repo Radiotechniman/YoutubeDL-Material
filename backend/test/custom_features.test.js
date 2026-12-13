@@ -111,6 +111,11 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
                 else process.env.YTDL_SYSTEM_YTDLP_PATH = prevPath;
             }
         });
+
+        it('detects curl (35) / TLSV1_ALERT_INTERNAL_ERROR for automatic TLS fallback', function () {
+            assert.strictEqual(youtubedl_api.isCurlTlsError({ stderr: 'curl: (35) TLS connect error: TLSV1_ALERT_INTERNAL_ERROR' }), true);
+            assert.strictEqual(youtubedl_api.isCurlTlsError({ stderr: 'HTTP Error 404: Not Found' }), false);
+        });
     });
 
     describe('Categories: auto rules (title/URL/regex), manual assignment & hiding', function () {

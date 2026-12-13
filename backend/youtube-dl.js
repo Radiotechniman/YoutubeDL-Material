@@ -69,6 +69,14 @@ const runYoutubeDLCustom = async (url, args, customDownloadHandler) => {
     });
 }
 
+function isCurlTlsError(err) {
+    if (!err) return false;
+    const msg = `${err.stderr || ''} ${err.message || ''} ${String(err)}`;
+    return msg.includes('curl: (35)') || msg.includes('TLSV1_ALERT_INTERNAL_ERROR') || msg.includes('TLS connect error');
+}
+
+exports.isCurlTlsError = isCurlTlsError;
+
 // Run youtube-dl in a subprocess (cancellable)
 const runYoutubeDLProcess = async (url, args, youtubedl_fork = config_api.getConfigItem('ytdl_default_downloader')) => {
     const youtubedl_path = getYoutubeDLPath(youtubedl_fork);
@@ -85,6 +93,32 @@ const runYoutubeDLProcess = async (url, args, youtubedl_fork = config_api.getCon
             const parsed_output = utils.parseOutputJSON(stdout ? stdout.trim().split(/\r?\n/) : [], stderr);
             resolve({parsed_output, err: stderr});
         } catch (e) {
+            // Automatic TLS fallback when curl_cffi/BoringSSL fails with curl (35) / TLSV1_ALERT_INTERNAL_ERROR
+            if (youtubedl_fork === 'yt-dlp' && isCurlTlsError(e) && !args.includes('--impersonate') && !args.includes('--compat-options')) {
+                const fallbackVariants = [
+                    { label: '--impersonate chrome', extra: ['--impersonate', 'chrome'] },
+                    { label: '--compat-options prefer-legacy-http-handler', extra: ['--compat-options', 'prefer-legacy-http-handler'] }
+                ];
+                let lastErr = e;
+                for (const variant of fallbackVariants) {
+                    logger.warn(`yt-dlp hit curl/TLS handshake error for ${url}; retrying with ${variant.label}...`);
+                    try {
+                        const retryRes = await execa(youtubedl_path, [url, ...args, ...variant.extra], {maxBuffer: Infinity});
+                        const parsed_output = utils.parseOutputJSON(retryRes.stdout ? retryRes.stdout.trim().split(/\r?\n/) : [], retryRes.stderr);
+                        if (parsed_output && parsed_output.length > 0) {
+                            logger.info(`yt-dlp TLS fallback (${variant.label}) succeeded for ${url}`);
+                            resolve({parsed_output, err: retryRes.stderr});
+                            return;
+                        }
+                    } catch (retryErr) {
+                        lastErr = retryErr;
+                        if (!isCurlTlsError(retryErr)) break;
+                    }
+                }
+                const parsed_output = utils.parseOutputJSON(null, lastErr);
+                resolve({parsed_output, err: lastErr});
+                return;
+            }
             const parsed_output = utils.parseOutputJSON(null, e);
             resolve({parsed_output, err: e});
         }
@@ -191,8 +225,8 @@ async function updateSystemYtDlp(expected_version = null) {
     const pip_path = getSystemPipPath();
     try {
         if (pip_path) {
-            logger.info(`Upgrading system yt-dlp[default] using ${pip_path}...`);
-            await execa(pip_path, ['install', '--no-cache-dir', '--upgrade', 'yt-dlp[default]', 'curl-cffi'], {maxBuffer: Infinity});
+            logger.info(`Upgrading system yt-dlp[default,curl-cffi] using ${pip_path}...`);
+            await execa(pip_path, ['install', '--no-cache-dir', '--upgrade', 'yt-dlp[default,curl-cffi]', 'certifi'], {maxBuffer: Infinity});
         } else {
             logger.info(`Upgrading system yt-dlp using ${ytdlp_path} -U...`);
             await execa(ytdlp_path, ['-U'], {maxBuffer: Infinity});

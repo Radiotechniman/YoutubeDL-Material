@@ -61,7 +61,7 @@ RUN apt-get update && \
     npm install -g pm2 && \
     python3 -m venv /opt/yt-dlp-venv && \
     /opt/yt-dlp-venv/bin/pip install --no-cache-dir --upgrade pip && \
-    /opt/yt-dlp-venv/bin/pip install --no-cache-dir --upgrade "yt-dlp[default]" curl-cffi pycryptodomex && \
+    /opt/yt-dlp-venv/bin/pip install --no-cache-dir --upgrade "yt-dlp[default,curl-cffi]" pycryptodomex certifi && \
     chown -R $UID:$GID /opt/yt-dlp-venv && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
