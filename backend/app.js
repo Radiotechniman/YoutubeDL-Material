@@ -495,12 +495,10 @@ async function setPortItemFromENV() {
     return true;
 }
 
-let had_remote_db_configured_before_env = false;
-
 async function setAndLoadConfig() {
-    had_remote_db_configured_before_env = config_api.getConfigItem('ytdl_use_local_db') === false;
+    const had_remote_db_configured_before_env = config_api.getConfigItem('ytdl_use_local_db') === false;
     await setConfigFromEnv();
-    await loadConfig();
+    await loadConfig(had_remote_db_configured_before_env);
 }
 
 async function setConfigFromEnv() {
@@ -517,7 +515,7 @@ async function setConfigFromEnv() {
     }
 }
 
-async function loadConfig() {
+async function loadConfig(had_remote_db_configured_before_env = false) {
     loadConfigValues();
 
     // connect to DB (or sync local DB mode and auto-migrate existing data safely)
