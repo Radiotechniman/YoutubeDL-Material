@@ -4,65 +4,79 @@ on:
   push:
     branches: [master]
     paths-ignore:
-      - '.github/**'
       - '.vscode/**'
       - 'chrome-extension/**'
       - 'releases/**'
-      - '**/**.md'
+      - '**.md'
       - '**.crx'
       - '**.pem'
       - '.dockerignore'
       - '.gitignore'
   schedule:
-    - cron:  '34 4 * * 2'
+    - cron: '34 4 * * 2'
   workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
     steps:
-      - name: checkout code
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set hash
+      - name: Prepare build metadata and version.json
         id: vars
-        run: echo "::set-output name=sha_short::$(git rev-parse --short HEAD)"
+        env:
+          MASTER_TAG: ${{ secrets.DOCKERHUB_MASTER_TAG || 'latest' }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPO: ${{ secrets.DOCKERHUB_REPO || 'youtubedl-material' }}
+        run: |
+          SHA_SHORT="$(git rev-parse --short HEAD)"
+          BUILD_DATE="$(date +'%Y-%m-%d')"
+          echo "sha_short=${SHA_SHORT}" >> "$GITHUB_OUTPUT"
+          echo "date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "master_tag=${MASTER_TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Get current date
-        id: date
-        run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
+          cat > backend/version.json <<EOF
+          {"type": "docker", "tag": "${MASTER_TAG}", "commit": "${SHA_SHORT}", "date": "${BUILD_DATE}"}
+          EOF
 
-      - name: create-json
-        id: create-json
-        uses: jsdaniell/create-json@v1.2.2
-        with:
-          name: "version.json"
-          json: '{"type": "docker", "tag": "${{secrets.DOCKERHUB_MASTER_TAG}}", "commit": "${{ steps.vars.outputs.sha_short }}", "date": "${{ steps.date.outputs.date }}"}'
-          dir: 'backend/'
+          IMAGES="ghcr.io/${GITHUB_REPOSITORY_OWNER}/${DOCKERHUB_REPO}"
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            IMAGES="${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}
+          ${IMAGES}"
+            echo "dockerhub_enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerhub_enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "images<<EOF"
+            echo "${IMAGES}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: setup platform emulator
+      - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
-      - name: setup multi-arch docker build
+      - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Generate Docker image metadata
         id: docker-meta
         uses: docker/metadata-action@v5
-        # Defaults:
-        #     DOCKERHUB_USERNAME  : tzahi12345
-        #     DOCKERHUB_REPO      : youtubedl-material
-        #     DOCKERHUB_MASTER_TAG: nightly
         with:
-          images: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_REPO }}
-            ghcr.io/${{ github.repository_owner }}/${{ secrets.DOCKERHUB_REPO }}
+          images: ${{ steps.vars.outputs.images }}
           tags: |
-            type=raw,${{secrets.DOCKERHUB_MASTER_TAG}}-{{ date 'YYYY-MM-DD' }}
-            type=raw,${{secrets.DOCKERHUB_MASTER_TAG}}
+            type=raw,${{ steps.vars.outputs.master_tag }}
+            type=raw,${{ steps.vars.outputs.master_tag }}-{{ date 'YYYY-MM-DD' }}
             type=sha,prefix=sha-,format=short
 
-      - name: Login to DockerHub
+      - name: Login to Docker Hub
+        if: steps.vars.outputs.dockerhub_enabled == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -72,15 +86,17 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
+          username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: build & push images
-        uses: docker/build-push-action@v5
+      - name: Build and push images
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64/v8,linux/arm/v7
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.docker-meta.outputs.tags }}
           labels: ${{ steps.docker-meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
