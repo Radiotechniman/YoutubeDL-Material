@@ -1,6 +1,6 @@
 {
   "name": "youtube-dl-material",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "MIT",
   "scripts": {
     "ng": "ng",
@@ -85,5 +85,5 @@
       "@angular/common": "15.0.1",
       "@angular/core": "15.0.1"
     }
-}
+  }
 }

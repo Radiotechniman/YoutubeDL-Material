@@ -158,6 +158,13 @@ export class PostsService implements CanActivate {
 
     files_changed = new BehaviorSubject<boolean>(false);
     playlists_changed = new BehaviorSubject<boolean>(false);
+    show_hidden_categories = new BehaviorSubject<boolean>(false);
+
+    toggleShowHiddenCategories(): boolean {
+        const next = !this.show_hidden_categories.value;
+        this.show_hidden_categories.next(next);
+        return next;
+    }
 
     // app status
     initialized = false;

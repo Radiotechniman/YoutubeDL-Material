@@ -6,8 +6,8 @@
         </div>
         <!-- Files title -->
         <div class="col-12 order-1 col-sm-4 order-sm-2 d-flex justify-content-center">
-            <h4 *ngIf="!customHeader" class="my-videos-title" i18n="My files title">My files</h4>
-            <h4 *ngIf="customHeader" class="my-videos-title">{{customHeader}}</h4>
+            <h4 *ngIf="!customHeader" class="my-videos-title" style="user-select: none;" (click)="onHeaderSecretClick()"><ng-container i18n="My files title">My files</ng-container><span *ngIf="showHiddenCategories" style="opacity: 0.45;">&nbsp;·</span></h4>
+            <h4 *ngIf="customHeader" class="my-videos-title" style="user-select: none;" (click)="onHeaderSecretClick()">{{customHeader}}<span *ngIf="showHiddenCategories" style="opacity: 0.45;">&nbsp;·</span></h4>
         </div>
         <!-- Search -->
         <div class="col-12 order-3 col-sm-4 order-sm-3 d-flex justify-content-center">
@@ -19,14 +19,10 @@
         </div>
     </div>
     <!-- Filters -->
-    <div class="row justify-content-center align-items-center">
+    <div class="row justify-content-center">
         <mat-chip-listbox class="filter-list" [value]="selectedFilters" [multiple]="true" (change)="selectedFiltersChanged($event)">
             <mat-chip-option *ngFor="let filter of fileFilters | keyvalue: originalOrder" [value]="filter.key" [selected]="selectedFilters.includes(filter.key)" color="accent">{{filter.value.label}}</mat-chip-option>
         </mat-chip-listbox>
-        <button *ngIf="hasHiddenCategories()" mat-stroked-button color="accent" style="margin-left: 8px; height: 32px; line-height: 32px;" (click)="toggleShowHiddenCategories()">
-            <mat-icon style="font-size: 18px; height: 18px; width: 18px; margin-right: 4px;">{{showHiddenCategories ? 'visibility' : 'visibility_off'}}</mat-icon>
-            {{showHiddenCategories ? 'Hide hidden' : 'Show hidden'}}
-        </button>
     </div>
 </div>
 <div>

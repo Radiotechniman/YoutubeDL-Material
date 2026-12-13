@@ -1,18 +1,24 @@
 const fs = require('fs-extra');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const execa = require('execa');
 
 const config_api = require('./config');
 const logger = require('./logger');
 const utils = require('./utils');
 
 const TELEGRAM_MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB Bot API upload limit
+const TELEGRAM_TARGET_TRANSCODE_BYTES = 45 * 1024 * 1024; // 45 MB target for safe margin
+const TELEGRAM_HARD_CAP_BYTES = 49000000; // ~46.7 MiB hard FFmpeg -fs limit
+const MAX_TRANSCODE_DURATION_SEC = 6 * 3600; // 6 hours
 const SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const URL_REGEX = /https?:\/\/(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&//=]*)/i;
 
 const sessions = new Map();
 let active_bot = null;
 let downloader_ref = null;
+let custom_transcoder = null;
 
 function getDownloader() {
     if (!downloader_ref) {
@@ -21,9 +27,105 @@ function getDownloader() {
     return downloader_ref;
 }
 
-// Allow injecting downloader in tests
+// Allow injecting downloader / transcoder in tests
 exports.setDownloader = (customDownloader) => {
     downloader_ref = customDownloader;
+};
+
+exports.setTranscoder = (fn) => {
+    custom_transcoder = fn;
+};
+
+async function probeDurationSeconds(filePath) {
+    try {
+        const { stdout } = await execa('ffprobe', [
+            '-v', 'error',
+            '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1',
+            filePath
+        ]);
+        const parsed = parseFloat((stdout || '').trim());
+        return !isNaN(parsed) && parsed > 0 ? parsed : null;
+    } catch (err) {
+        logger.warn(`ffprobe duration lookup failed for ${filePath}: ${err.message}`);
+        return null;
+    }
+}
+
+exports.buildTelegramTranscodeArgs = (inputPath, outputPath, isAudio, durationSec) => {
+    const safeDuration = Math.max(1, Number(durationSec) || 60);
+    const targetTotalKbps = Math.floor((TELEGRAM_TARGET_TRANSCODE_BYTES * 8) / (safeDuration * 1000));
+
+    if (isAudio) {
+        const audioKbps = Math.max(32, Math.min(128, targetTotalKbps));
+        return [
+            '-y',
+            '-i', inputPath,
+            '-vn',
+            '-c:a', 'libmp3lame',
+            '-b:a', `${audioKbps}k`,
+            '-fs', String(TELEGRAM_HARD_CAP_BYTES),
+            outputPath
+        ];
+    }
+
+    const audioKbps = targetTotalKbps < 250 ? 64 : 96;
+    const videoKbps = Math.max(120, targetTotalKbps - audioKbps);
+    const maxrateKbps = Math.round(videoKbps * 1.2);
+    const bufsizeKbps = videoKbps * 2;
+    const maxHeight = videoKbps < 400 ? 360 : (videoKbps < 900 ? 480 : 720);
+
+    return [
+        '-y',
+        '-i', inputPath,
+        '-vf', `scale=-2:'min(${maxHeight},ih)'`,
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-b:v', `${videoKbps}k`,
+        '-maxrate', `${maxrateKbps}k`,
+        '-bufsize', `${bufsizeKbps}k`,
+        '-pix_fmt', 'yuv420p',
+        '-movflags', '+faststart',
+        '-c:a', 'aac',
+        '-b:a', `${audioKbps}k`,
+        '-fs', String(TELEGRAM_HARD_CAP_BYTES),
+        outputPath
+    ];
+};
+
+exports.transcodeForTelegram = async (inputPath, isAudio, durationHintSec = null) => {
+    if (custom_transcoder) {
+        return await custom_transcoder(inputPath, isAudio, durationHintSec);
+    }
+
+    let durationSec = durationHintSec ? utils.durationStringToNumber(durationHintSec) : null;
+    if (!durationSec || isNaN(durationSec) || durationSec <= 0) {
+        durationSec = await probeDurationSeconds(inputPath);
+    }
+    if (!durationSec || durationSec > MAX_TRANSCODE_DURATION_SEC) {
+        throw new Error(durationSec ? `Video duration (${Math.round(durationSec / 60)} min) exceeds transcode limit` : 'Could not determine media duration');
+    }
+
+    const ext = isAudio ? 'mp3' : 'mp4';
+    const outputPath = path.join(os.tmpdir(), `ytdl-tg-${crypto.randomBytes(6).toString('hex')}.${ext}`);
+    const args = exports.buildTelegramTranscodeArgs(inputPath, outputPath, isAudio, durationSec);
+
+    logger.info(`Transcoding oversized file for Telegram (${Math.round(durationSec)}s): ffmpeg ${args.join(' ')}`);
+    try {
+        await execa('ffmpeg', args, { maxBuffer: Infinity });
+        if (!fs.existsSync(outputPath)) {
+            throw new Error('FFmpeg did not produce an output file');
+        }
+        const sizeBytes = fs.statSync(outputPath).size;
+        if (sizeBytes === 0 || sizeBytes > TELEGRAM_MAX_FILE_BYTES) {
+            await fs.remove(outputPath).catch(() => {});
+            throw new Error(`Transcoded file size (${formatBytes(sizeBytes) || sizeBytes}) is invalid for Telegram`);
+        }
+        return { outputPath, sizeBytes };
+    } catch (err) {
+        await fs.remove(outputPath).catch(() => {});
+        throw err;
+    }
 };
 
 function escapeHtml(str) {
@@ -341,7 +443,7 @@ exports.handleCallbackQuery = async (bot, query) => {
         await bot.answerCallbackQuery(query.id).catch(() => {});
 
         const sizeWarning = chosen.estimatedBytes && chosen.estimatedBytes > TELEGRAM_MAX_FILE_BYTES
-            ? `\n\n⚠️ <i>Geschatte grootte (${formatBytes(chosen.estimatedBytes)}) is boven de 50 MB Telegram-limiet. Als het bestand groter blijft dan 50 MB stuur ik een directe downloadlink.</i>`
+            ? `\n\nℹ️ <i>Geschatte grootte (${formatBytes(chosen.estimatedBytes)}) is boven de 50 MB Telegram-limiet. Als je kiest voor sturen in chat, comprimeer ik automatisch een Telegram-versie via FFmpeg en stuur die mee met een link naar het origineel.</i>`
             : '';
 
         await bot.editMessageText(
@@ -430,9 +532,43 @@ exports.onDownloadComplete = async (download, file_objs) => {
         if (sizeBytes > TELEGRAM_MAX_FILE_BYTES) {
             await active_bot.sendMessage(
                 chatId,
-                `✅ <b>Download klaar!</b>\n🎬 ${escapeHtml(file.title)}\n💾 Grootte: ${sizeLabel}${categoryLine}\n\n⚠️ Dit bestand is groter dan de 50 MB Telegram-limiet en kan daarom niet direct als bijlage worden verstuurd.\n⬇️ <a href="${directFileUrl}">Direct downloaden</a>\n▶️ <a href="${playerUrl}">Openen in speler</a>`,
-                { parse_mode: 'HTML', disable_web_page_preview: true }
-            ).catch(err => logger.error(`Failed to send Telegram oversized fallback message: ${err.message}`));
+                `⚙️ <b>${escapeHtml(file.title)}</b> is ${sizeLabel} (&gt; 50 MB).\nIk comprimeer nu een Telegram-versie via FFmpeg en stuur die zo door met een link naar het origineel...`,
+                { parse_mode: 'HTML' }
+            ).catch(() => {});
+
+            let transcodedPath = null;
+            try {
+                const transcoded = await exports.transcodeForTelegram(filePath, !!file.isAudio, file.duration);
+                transcodedPath = transcoded.outputPath;
+                const transcodedSizeLabel = formatBytes(transcoded.sizeBytes) || 'onbekend';
+
+                await active_bot.sendChatAction(chatId, file.isAudio ? 'upload_audio' : 'upload_video').catch(() => {});
+                const catTag = file.category && file.category.name ? ` [${escapeHtml(file.category.name)}]` : '';
+                const caption = `<b>${escapeHtml(file.title)}</b>${catTag}\n📦 Telegram-versie: ${transcodedSizeLabel} (Origineel: ${sizeLabel})\n▶️ <a href="${playerUrl}">Origineel openen</a> | ⬇️ <a href="${directFileUrl}">Origineel downloaden</a>`.substring(0, 1024);
+
+                const stream = fs.createReadStream(transcodedPath);
+                const fileOptions = {
+                    filename: path.basename(filePath),
+                    contentType: file.isAudio ? 'audio/mpeg' : 'video/mp4'
+                };
+
+                if (file.isAudio) {
+                    await active_bot.sendAudio(chatId, stream, { caption, parse_mode: 'HTML', title: file.title, performer: file.uploader || undefined }, fileOptions);
+                } else {
+                    await active_bot.sendVideo(chatId, stream, { caption, parse_mode: 'HTML', supports_streaming: true }, fileOptions);
+                }
+            } catch (err) {
+                logger.error(`Failed to transcode/upload oversized Telegram file: ${err.message}`);
+                await active_bot.sendMessage(
+                    chatId,
+                    `✅ <b>Download klaar!</b>\n🎬 ${escapeHtml(file.title)}\n💾 Grootte: ${sizeLabel}${categoryLine}\n\n⚠️ Comprimeren/versturen naar Telegram is mislukt (${escapeHtml(err.message)}).\n⬇️ <a href="${directFileUrl}">Origineel downloaden</a>\n▶️ <a href="${playerUrl}">Origineel openen in speler</a>`,
+                    { parse_mode: 'HTML', disable_web_page_preview: true }
+                ).catch(() => {});
+            } finally {
+                if (transcodedPath) {
+                    await fs.remove(transcodedPath).catch(() => {});
+                }
+            }
             continue;
         }
 

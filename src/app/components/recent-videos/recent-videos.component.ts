@@ -68,6 +68,8 @@ export class RecentVideosComponent implements OnInit {
 
   selectedFilters = [];
   showHiddenCategories = false;
+  private secretClickCount = 0;
+  private secretClickTimer = null;
 
   sortProperty = 'registered';
   
@@ -132,6 +134,15 @@ export class RecentVideosComponent implements OnInit {
     this.postsService.playlists_changed.subscribe(changed => {
       if (changed) {
         this.getAllPlaylists();
+      }
+    });
+
+    this.postsService.show_hidden_categories.subscribe(showHidden => {
+      if (this.showHiddenCategories !== showHidden) {
+        this.showHiddenCategories = showHidden;
+        if (this.postsService.initialized) {
+          this.getAllFiles();
+        }
       }
     });
 
@@ -211,9 +222,21 @@ export class RecentVideosComponent implements OnInit {
     return !!(this.postsService.categories && this.postsService.categories.some(c => !!c.hidden));
   }
 
-  toggleShowHiddenCategories(): void {
-    this.showHiddenCategories = !this.showHiddenCategories;
-    this.getAllFiles();
+  onHeaderSecretClick(): void {
+    this.secretClickCount++;
+    if (this.secretClickTimer) {
+      clearTimeout(this.secretClickTimer);
+    }
+    if (this.secretClickCount >= 3) {
+      this.secretClickCount = 0;
+      this.secretClickTimer = null;
+      this.postsService.toggleShowHiddenCategories();
+      return;
+    }
+    this.secretClickTimer = setTimeout(() => {
+      this.secretClickCount = 0;
+      this.secretClickTimer = null;
+    }, 1500);
   }
 
 

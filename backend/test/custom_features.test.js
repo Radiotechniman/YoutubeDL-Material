@@ -329,6 +329,7 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
         afterEach(function () {
             telegram_bot_api.attachBot(null);
             telegram_bot_api.setDownloader(null);
+            telegram_bot_api.setTranscoder(null);
             config_api.setConfigItem('ytdl_telegram_chat_id', '');
         });
 
@@ -455,6 +456,76 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
                 assert(sentVideos[0].opts.caption.includes('Awesome Clip'));
             } finally {
                 await fs.remove(tmpFile);
+            }
+        });
+
+        it('builds sensible FFmpeg transcode args and transcodes oversized (>50MB) video with link to original', async function () {
+            const videoArgs = telegram_bot_api.buildTelegramTranscodeArgs('/in/big.mp4', '/tmp/out.mp4', false, 600);
+            assert(videoArgs.includes('libx264'));
+            assert(videoArgs.includes('+faststart'));
+            assert(videoArgs.includes('-fs'));
+
+            const audioArgs = telegram_bot_api.buildTelegramTranscodeArgs('/in/big.mp3', '/tmp/out.mp3', true, 7200);
+            assert(audioArgs.includes('libmp3lame'));
+            assert(audioArgs.includes('-fs'));
+
+            const sentMessages = [];
+            const sentVideos = [];
+            let transcoderCalled = false;
+
+            const mockBot = {
+                removeAllListeners: () => {},
+                on: () => {},
+                sendMessage: async (chatId, text, opts) => { sentMessages.push({ chatId, text, opts }); return { message_id: 1 }; },
+                sendChatAction: async () => true,
+                sendVideo: async (chatId, stream, opts, fileOpts) => {
+                    if (stream && typeof stream.destroy === 'function') stream.destroy();
+                    sentVideos.push({ chatId, opts, fileOpts });
+                    return true;
+                }
+            };
+
+            const origFile = path.join('appdata', 'tg_big_orig.mp4');
+            const transcodedTemp = path.join('appdata', 'tg_big_transcoded.mp4');
+            // Create a sparse 52 MB file so fs.statSync reports > 50 MB without writing 52 MB of disk data
+            const fd = fs.openSync(origFile, 'w');
+            fs.ftruncateSync(fd, 52 * 1024 * 1024);
+            fs.closeSync(fd);
+
+            telegram_bot_api.attachBot(mockBot);
+            telegram_bot_api.setTranscoder(async (inputPath, isAudio, duration) => {
+                transcoderCalled = true;
+                assert.strictEqual(isAudio, false);
+                assert.strictEqual(duration, 600);
+                await fs.writeFile(transcodedTemp, 'COMPRESSED_VIDEO');
+                return { outputPath: transcodedTemp, sizeBytes: 16 };
+            });
+
+            try {
+                await telegram_bot_api.onDownloadComplete(
+                    { options: { telegramReply: { chatId: 99999, sendInChat: true, formatLabel: '1080p' } } },
+                    [{
+                        uid: 'big-file-uid',
+                        title: 'Huge 4K Video',
+                        isAudio: false,
+                        duration: 600,
+                        path: origFile,
+                        size: 52 * 1024 * 1024
+                    }]
+                );
+
+                assert.strictEqual(transcoderCalled, true);
+                assert.strictEqual(sentMessages.length, 1);
+                assert(sentMessages[0].text.includes('FFmpeg'));
+                assert.strictEqual(sentVideos.length, 1);
+                assert.strictEqual(sentVideos[0].opts.parse_mode, 'HTML');
+                assert(sentVideos[0].opts.caption.includes('Origineel openen'));
+                assert(sentVideos[0].opts.caption.includes('/api/downloadFile/big-file-uid'));
+                // Verify temporary transcoded file was cleaned up after sending
+                assert.strictEqual(fs.existsSync(transcodedTemp), false);
+            } finally {
+                await fs.remove(origFile).catch(() => {});
+                await fs.remove(transcodedTemp).catch(() => {});
             }
         });
     });
