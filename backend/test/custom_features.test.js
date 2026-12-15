@@ -399,6 +399,7 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
         afterEach(function () {
             telegram_bot_api.attachBot(null);
             telegram_bot_api.setDownloader(null);
+            telegram_bot_api.setFilesApi(null);
             telegram_bot_api.setTranscoder(null);
             config_api.setConfigItem('ytdl_telegram_chat_id', '');
         });
@@ -596,6 +597,108 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
             } finally {
                 await fs.remove(origFile).catch(() => {});
                 await fs.remove(transcodedTemp).catch(() => {});
+            }
+        });
+
+        it('supports chat-only mode (go:...:2) and removes file and download record from server after sending', async function () {
+            config_api.setConfigItem('ytdl_telegram_chat_id', '99999');
+
+            const editedMessages = [];
+            const sentVideos = [];
+            const createdDownloads = [];
+            const deletedUids = [];
+
+            const mockBot = {
+                removeAllListeners: () => {},
+                on: () => {},
+                sendMessage: async () => ({ message_id: 1 }),
+                editMessageText: async (text, opts) => { editedMessages.push({ text, opts }); return true; },
+                editMessageReplyMarkup: async () => true,
+                answerCallbackQuery: async () => true,
+                sendChatAction: async () => true,
+                sendVideo: async (chatId, stream, opts, fileOpts) => {
+                    if (stream && typeof stream.destroy === 'function') stream.destroy();
+                    sentVideos.push({ chatId, opts, fileOpts });
+                    return true;
+                }
+            };
+
+            const mockDownloader = {
+                getVideoInfoByURL: async () => [{
+                    title: 'Ephemeral Clip',
+                    duration: 45,
+                    formats: [
+                        { format_id: '136', ext: 'mp4', height: 720, vcodec: 'avc1', acodec: 'mp4a', filesize: 5 * 1024 * 1024 }
+                    ]
+                }],
+                createDownload: async (url, type, options) => {
+                    const dl = { uid: 'dl-chat-only-1', url, type, options };
+                    createdDownloads.push(dl);
+                    return dl;
+                }
+            };
+
+            telegram_bot_api.attachBot(mockBot);
+            telegram_bot_api.setDownloader(mockDownloader);
+            telegram_bot_api.setFilesApi({
+                deleteFile: async (uid, blacklistMode) => {
+                    deletedUids.push({ uid, blacklistMode });
+                    return true;
+                }
+            });
+
+            await telegram_bot_api.handleIncomingMessage(mockBot, {
+                chat: { id: 99999 },
+                text: 'https://www.youtube.com/watch?v=ephemeral123'
+            });
+
+            const fmtButtons = editedMessages[0].opts.reply_markup.inline_keyboard.flat();
+            const bestBtn = fmtButtons[0];
+            await telegram_bot_api.handleCallbackQuery(mockBot, {
+                id: 'cb-fmt',
+                data: bestBtn.callback_data,
+                message: { chat: { id: 99999 }, message_id: 1 }
+            });
+
+            // Delivery keyboard must include 3rd button (:2) for chat-only
+            const deliveryButtons = editedMessages[1].opts.reply_markup.inline_keyboard.flat();
+            const chatOnlyBtn = deliveryButtons.find(b => b.callback_data.endsWith(':2'));
+            assert(chatOnlyBtn, 'Expected chat-only delivery button');
+
+            await telegram_bot_api.handleCallbackQuery(mockBot, {
+                id: 'cb-go',
+                data: chatOnlyBtn.callback_data,
+                message: { chat: { id: 99999 }, message_id: 1 }
+            });
+
+            assert.strictEqual(createdDownloads.length, 1);
+            assert.strictEqual(createdDownloads[0].options.telegramReply.sendInChat, true);
+            assert.strictEqual(createdDownloads[0].options.telegramReply.deleteAfterSend, true);
+
+            // Seed download_queue entry and temp file on disk
+            await db_api.insertRecordIntoTable('download_queue', { uid: 'dl-chat-only-1', title: 'Ephemeral Clip', finished: true });
+            const tmpFile = path.join('appdata', 'tg_chat_only.mp4');
+            await fs.writeFile(tmpFile, 'EPHEMERAL_VIDEO');
+
+            try {
+                await telegram_bot_api.onDownloadComplete(createdDownloads[0], [{
+                    uid: 'file-chat-only-1',
+                    title: 'Ephemeral Clip',
+                    isAudio: false,
+                    path: tmpFile,
+                    size: 15
+                }]);
+
+                assert.strictEqual(sentVideos.length, 1);
+                assert.strictEqual(deletedUids.length, 1);
+                assert.strictEqual(deletedUids[0].uid, 'file-chat-only-1');
+                assert.strictEqual(deletedUids[0].blacklistMode, false);
+                assert.strictEqual(fs.existsSync(tmpFile), false);
+
+                const remainingDl = await db_api.getRecord('download_queue', { uid: 'dl-chat-only-1' });
+                assert.strictEqual(remainingDl, undefined);
+            } finally {
+                await fs.remove(tmpFile).catch(() => {});
             }
         });
     });

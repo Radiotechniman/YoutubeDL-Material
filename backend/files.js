@@ -231,6 +231,7 @@ exports.calculatePlaylistDuration = async (playlist, playlist_file_objs = null) 
 
 exports.deleteFile = async (uid, blacklistMode = false) => {
     const file_obj = await exports.getVideo(uid);
+    if (!file_obj) return false;
     const type = file_obj.isAudio ? 'audio' : 'video';
     const folderPath = path.dirname(file_obj.path);
     const name = file_obj.id;

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const execa = require('execa');
 
 const config_api = require('./config');
+const db_api = require('./db');
 const logger = require('./logger');
 const utils = require('./utils');
 
@@ -18,6 +19,7 @@ const URL_REGEX = /https?:\/\/(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()
 const sessions = new Map();
 let active_bot = null;
 let downloader_ref = null;
+let files_ref = null;
 let custom_transcoder = null;
 
 function getDownloader() {
@@ -27,9 +29,20 @@ function getDownloader() {
     return downloader_ref;
 }
 
-// Allow injecting downloader / transcoder in tests
+function getFilesApi() {
+    if (!files_ref) {
+        files_ref = require('./files');
+    }
+    return files_ref;
+}
+
+// Allow injecting downloader / files / transcoder in tests
 exports.setDownloader = (customDownloader) => {
     downloader_ref = customDownloader;
+};
+
+exports.setFilesApi = (customFiles) => {
+    files_ref = customFiles;
 };
 
 exports.setTranscoder = (fn) => {
@@ -374,6 +387,7 @@ function buildDeliverySelectionKeyboard(sessionId, formatIndex) {
         inline_keyboard: [
             [{ text: '💾 Alleen opslaan op server', callback_data: `go:${sessionId}:${formatIndex}:0` }],
             [{ text: '📤 Opslaan & sturen in chat', callback_data: `go:${sessionId}:${formatIndex}:1` }],
+            [{ text: '💬 Alleen in chat (niet opslaan)', callback_data: `go:${sessionId}:${formatIndex}:2` }],
             [
                 { text: '⬅️ Terug', callback_data: `back:${sessionId}` },
                 { text: '❌ Annuleren', callback_data: `cancel:${sessionId}` }
@@ -548,11 +562,11 @@ exports.handleCallbackQuery = async (bot, query) => {
         await bot.answerCallbackQuery(query.id).catch(() => {});
 
         const sizeWarning = chosen.estimatedBytes && chosen.estimatedBytes > TELEGRAM_MAX_FILE_BYTES
-            ? `\n\nℹ️ <i>Geschatte grootte (${formatBytes(chosen.estimatedBytes)}) is boven de 50 MB Telegram-limiet. Als je kiest voor sturen in chat, comprimeer ik automatisch een Telegram-versie via FFmpeg en stuur die mee met een link naar het origineel.</i>`
+            ? `\n\nℹ️ <i>Geschatte grootte (${formatBytes(chosen.estimatedBytes)}) is boven de 50 MB Telegram-limiet. Als je kiest voor sturen in chat, comprimeer ik automatisch een Telegram-versie via FFmpeg.</i>`
             : '';
 
         await bot.editMessageText(
-            `🎬 <b>${escapeHtml(session.title)}</b>\n📦 Formaat: <b>${escapeHtml(chosen.shortLabel)}</b>\n\nWil je het bestand ook direct in deze Telegram-chat ontvangen?${sizeWarning}`,
+            `🎬 <b>${escapeHtml(session.title)}</b>\n📦 Formaat: <b>${escapeHtml(chosen.shortLabel)}</b>\n\nHoe wil je het bestand ontvangen?${sizeWarning}`,
             {
                 chat_id: chatId,
                 message_id: messageId,
@@ -565,7 +579,9 @@ exports.handleCallbackQuery = async (bot, query) => {
 
     if (action === 'go') {
         const formatIdx = parseInt(parts[2], 10);
-        const sendInChat = parts[3] === '1';
+        const deliveryMode = parts[3];
+        const sendInChat = deliveryMode === '1' || deliveryMode === '2';
+        const deleteAfterSend = deliveryMode === '2';
         const chosen = session.formatOptions[formatIdx];
         if (!chosen) {
             await bot.answerCallbackQuery(query.id, { text: 'Ongeldig formaat.' }).catch(() => {});
@@ -575,8 +591,12 @@ exports.handleCallbackQuery = async (bot, query) => {
         sessions.delete(sessionId);
         await bot.answerCallbackQuery(query.id, { text: 'Download gestart!' }).catch(() => {});
 
+        const deliveryLabel = deleteAfterSend
+            ? 'Alleen in chat (niet opslaan op server)'
+            : (sendInChat ? 'Opslaan &amp; sturen in chat' : 'Alleen opslaan op server');
+
         await bot.editMessageText(
-            `⏳ <b>Download gestart...</b>\n🎬 ${escapeHtml(session.title)}\n📦 Formaat: <b>${escapeHtml(chosen.shortLabel)}</b>\n📤 Sturen in chat: <b>${sendInChat ? 'Ja' : 'Nee'}</b>`,
+            `⏳ <b>Download gestart...</b>\n🎬 ${escapeHtml(session.title)}\n📦 Formaat: <b>${escapeHtml(chosen.shortLabel)}</b>\n📤 Levering: <b>${deliveryLabel}</b>`,
             { chat_id: chatId, message_id: messageId, parse_mode: 'HTML' }
         );
 
@@ -587,6 +607,7 @@ exports.handleCallbackQuery = async (bot, query) => {
                 chatId: chatId,
                 messageId: messageId,
                 sendInChat: sendInChat,
+                deleteAfterSend: deleteAfterSend,
                 formatLabel: chosen.shortLabel
             }
         };
@@ -603,7 +624,7 @@ exports.onDownloadComplete = async (download, file_objs) => {
         return;
     }
 
-    const { chatId, sendInChat, formatLabel } = replyInfo;
+    const { chatId, sendInChat, deleteAfterSend, formatLabel } = replyInfo;
     const files = Array.isArray(file_objs) ? file_objs.filter(Boolean) : [];
     if (files.length === 0) {
         logger.warn(`Telegram onDownloadComplete skipped: no file objects for download ${download.uid}`);
@@ -614,6 +635,22 @@ exports.onDownloadComplete = async (download, file_objs) => {
     const useApiKey = config_api.getConfigItem('ytdl_use_api_key');
     const apiKey = config_api.getConfigItem('ytdl_api_key');
 
+    const cleanupServerFile = async (file, filePath) => {
+        if (!deleteAfterSend) return;
+        try {
+            const files_api = getFilesApi();
+            if (file && file.uid) {
+                await files_api.deleteFile(file.uid, false);
+            }
+        } catch (err) {
+            logger.warn(`Failed to delete chat-only file ${file && file.uid} via files_api: ${err.message}`);
+        }
+        if (filePath && fs.existsSync(filePath)) {
+            await fs.remove(filePath).catch(() => {});
+        }
+        logger.info(`Cleaned up server file ${file && file.uid} after chat-only Telegram delivery.`);
+    };
+
     for (const file of files) {
         const filePath = path.isAbsolute(file.path) ? file.path : path.join(__dirname, file.path);
         const fileExists = fs.existsSync(filePath);
@@ -623,7 +660,7 @@ exports.onDownloadComplete = async (download, file_objs) => {
         const categoryLine = file.category && file.category.name ? `\n🏷 Categorie: <b>${escapeHtml(file.category.name)}</b>` : '';
         const playerUrl = `${baseURL}/#/player;uid=${encodeURIComponent(file.uid)};type=${file.isAudio ? 'audio' : 'video'}`;
         const directFileUrl = `${baseURL}/api/downloadFile/${encodeURIComponent(file.uid)}${useApiKey && apiKey ? `?apiKey=${encodeURIComponent(apiKey)}` : ''}`;
-        const hasValidLinks = isValidHttpUrl(playerUrl) && isValidHttpUrl(directFileUrl);
+        const hasValidLinks = !deleteAfterSend && isValidHttpUrl(playerUrl) && isValidHttpUrl(directFileUrl);
 
         if (!sendInChat) {
             const linkLine = hasValidLinks ? `\n🔗 <a href="${playerUrl}">Openen in speler</a>` : '';
@@ -641,14 +678,18 @@ exports.onDownloadComplete = async (download, file_objs) => {
                 chatId,
                 `⚠️ Download is afgerond, maar het bestand werd niet gevonden op schijf (${shortTitle}).`
             ).catch(err => logger.error(`Failed to send Telegram missing-file notice: ${err.message}`));
+            await cleanupServerFile(file, filePath);
             continue;
         }
 
         if (sizeBytes > TELEGRAM_MAX_FILE_BYTES) {
             logger.info(`Telegram file ${filePath} is ${sizeLabel} (> 50 MB); starting FFmpeg transcode...`);
+            const transcodeNotice = deleteAfterSend
+                ? `⚙️ <b>${escapeHtml(shortTitle)}</b> is ${sizeLabel} (&gt; 50 MB).\nIk comprimeer nu een Telegram-versie via FFmpeg en verwijder het bestand daarna van de server...`
+                : `⚙️ <b>${escapeHtml(shortTitle)}</b> is ${sizeLabel} (&gt; 50 MB).\nIk comprimeer nu een Telegram-versie via FFmpeg en stuur die zo door met een link naar het origineel...`;
             await active_bot.sendMessage(
                 chatId,
-                `⚙️ <b>${escapeHtml(shortTitle)}</b> is ${sizeLabel} (&gt; 50 MB).\nIk comprimeer nu een Telegram-versie via FFmpeg en stuur die zo door met een link naar het origineel...`,
+                transcodeNotice,
                 { parse_mode: 'HTML' }
             ).catch(err => logger.error(`Failed to send Telegram transcode notice: ${err.message}`));
 
@@ -663,25 +704,30 @@ exports.onDownloadComplete = async (download, file_objs) => {
                 }
 
                 await active_bot.sendChatAction(chatId, file.isAudio ? 'upload_audio' : 'upload_video').catch(() => {});
-                const catTag = file.category && file.category.name ? ` [${escapeHtml(file.category.name)}]` : '';
+                const catTag = !deleteAfterSend && file.category && file.category.name ? ` [${escapeHtml(file.category.name)}]` : '';
                 const linksHtml = hasValidLinks
                     ? `\n▶️ <a href="${playerUrl}">Origineel openen</a> | ⬇️ <a href="${directFileUrl}">Origineel downloaden</a>`
                     : '';
                 const htmlCaption = `<b>${escapeHtml(shortTitle)}</b>${catTag}\n📦 Telegram-versie: ${transcodedSizeLabel} (Origineel: ${sizeLabel})${linksHtml}`;
-                const plainCaption = `${shortTitle}\nTelegram-versie: ${transcodedSizeLabel} (Origineel: ${sizeLabel})\nOrigineel: ${playerUrl}`;
+                const plainCaption = deleteAfterSend
+                    ? `${shortTitle}\nTelegram-versie: ${transcodedSizeLabel} (Origineel: ${sizeLabel})`
+                    : `${shortTitle}\nTelegram-versie: ${transcodedSizeLabel} (Origineel: ${sizeLabel})\nOrigineel: ${playerUrl}`;
 
                 logger.info(`Uploading transcoded Telegram media (${transcodedSizeLabel}) to chat ${chatId}...`);
                 await sendMediaWithFallback(active_bot, chatId, transcodedPath, !!file.isAudio, file, htmlCaption, plainCaption, transcodedInfo);
                 logger.info(`Successfully uploaded transcoded Telegram media for ${file.uid}.`);
             } catch (err) {
                 logger.error(`Failed to transcode/upload oversized Telegram file: ${err.message}`);
-                const fallbackText = `✅ Download klaar: ${shortTitle} (${sizeLabel})\n⚠️ Comprimeren/versturen naar Telegram is mislukt: ${err.message}\nOrigineel openen: ${playerUrl}\nDirect downloaden: ${directFileUrl}`;
+                const fallbackText = deleteAfterSend
+                    ? `⚠️ Comprimeren/versturen naar Telegram voor ${shortTitle} (${sizeLabel}) is mislukt: ${err.message}\nHet tijdelijke bestand is van de server verwijderd.`
+                    : `✅ Download klaar: ${shortTitle} (${sizeLabel})\n⚠️ Comprimeren/versturen naar Telegram is mislukt: ${err.message}\nOrigineel openen: ${playerUrl}\nDirect downloaden: ${directFileUrl}`;
                 await active_bot.sendMessage(chatId, fallbackText, { disable_web_page_preview: true })
                     .catch(e2 => logger.error(`Failed to send Telegram fallback message: ${e2.message}`));
             } finally {
                 if (transcodedPath) {
                     await fs.remove(transcodedPath).catch(() => {});
                 }
+                await cleanupServerFile(file, filePath);
             }
             continue;
         }
@@ -702,22 +748,31 @@ exports.onDownloadComplete = async (download, file_objs) => {
                 cleanupTempPath = prepared.cleanupPath;
                 mediaInfo = prepared.mediaInfo;
             }
-            const catTag = file.category && file.category.name ? ` [${escapeHtml(file.category.name)}]` : '';
+            const catTag = !deleteAfterSend && file.category && file.category.name ? ` [${escapeHtml(file.category.name)}]` : '';
             const htmlCaption = `<b>${escapeHtml(shortTitle)}</b>${catTag}`;
-            const plainCaption = `${shortTitle}${file.category && file.category.name ? ` [${file.category.name}]` : ''}`;
+            const plainCaption = `${shortTitle}${!deleteAfterSend && file.category && file.category.name ? ` [${file.category.name}]` : ''}`;
 
             await sendMediaWithFallback(active_bot, chatId, uploadPath, !!file.isAudio, file, htmlCaption, plainCaption, mediaInfo);
             logger.info(`Successfully uploaded Telegram media for ${file.uid}.`);
         } catch (err) {
             logger.error(`Failed to upload downloaded file to Telegram: ${err.message}`);
-            const fallbackText = `✅ Download klaar: ${shortTitle} (${sizeLabel})\n⚠️ Versturen in Telegram mislukte: ${err.message}\nOpenen: ${playerUrl}\nDownloaden: ${directFileUrl}`;
+            const fallbackText = deleteAfterSend
+                ? `⚠️ Versturen in Telegram voor ${shortTitle} (${sizeLabel}) mislukte: ${err.message}\nHet tijdelijke bestand is van de server verwijderd.`
+                : `✅ Download klaar: ${shortTitle} (${sizeLabel})\n⚠️ Versturen in Telegram mislukte: ${err.message}\nOpenen: ${playerUrl}\nDownloaden: ${directFileUrl}`;
             await active_bot.sendMessage(chatId, fallbackText, { disable_web_page_preview: true })
                 .catch(e2 => logger.error(`Failed to send Telegram upload error fallback: ${e2.message}`));
         } finally {
             if (cleanupTempPath) {
                 await fs.remove(cleanupTempPath).catch(() => {});
             }
+            await cleanupServerFile(file, filePath);
         }
+    }
+
+    if (deleteAfterSend && download && download.uid) {
+        await db_api.removeRecord('download_queue', { uid: download.uid }).catch(err => {
+            logger.warn(`Failed to remove chat-only download_queue entry ${download.uid}: ${err.message}`);
+        });
     }
 };
 
@@ -730,6 +785,10 @@ exports.onDownloadError = async (download, error_message) => {
         `❌ <b>Download mislukt</b> voor ${escapeHtml(download.title || download.url)}:\n<code>${escapeHtml(String(error_message || 'Onbekende fout').substring(0, 500))}</code>`,
         { parse_mode: 'HTML' }
     ).catch(err => logger.error(`Failed to send Telegram error reply: ${err.message}`));
+
+    if (replyInfo.deleteAfterSend && download && download.uid) {
+        await db_api.removeRecord('download_queue', { uid: download.uid }).catch(() => {});
+    }
 };
 
 exports.processWebhookUpdate = async (update) => {
