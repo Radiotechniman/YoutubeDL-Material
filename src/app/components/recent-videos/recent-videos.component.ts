@@ -68,6 +68,7 @@ export class RecentVideosComponent implements OnInit {
 
   selectedFilters = [];
   showHiddenCategories = false;
+  hiddenOnlyMode = false;
   private secretClickCount = 0;
   private secretClickTimer = null;
 
@@ -107,6 +108,9 @@ export class RecentVideosComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    this.showHiddenCategories = this.postsService.show_hidden_categories.value;
+    this.hiddenOnlyMode = this.postsService.hidden_only_categories.value;
+
     if (this.sub_id) {
       // subscriptions can't download both audio and video (for now), so don't let users filter for these
       delete this.fileFilters['audio_only'];
@@ -140,6 +144,24 @@ export class RecentVideosComponent implements OnInit {
     this.postsService.show_hidden_categories.subscribe(showHidden => {
       if (this.showHiddenCategories !== showHidden) {
         this.showHiddenCategories = showHidden;
+        if (!showHidden) {
+          this.hiddenOnlyMode = false;
+        }
+        if (this.paginator) {
+          this.paginator.firstPage();
+        }
+        if (this.postsService.initialized) {
+          this.getAllFiles();
+        }
+      }
+    });
+
+    this.postsService.hidden_only_categories.subscribe(hiddenOnly => {
+      if (this.hiddenOnlyMode !== hiddenOnly) {
+        this.hiddenOnlyMode = hiddenOnly;
+        if (this.paginator) {
+          this.paginator.firstPage();
+        }
         if (this.postsService.initialized) {
           this.getAllFiles();
         }
@@ -239,6 +261,10 @@ export class RecentVideosComponent implements OnInit {
     }, 1500);
   }
 
+  toggleHiddenOnlyMode(): void {
+    this.postsService.toggleHiddenOnlyCategories();
+  }
+
 
   // get files
 
@@ -249,7 +275,7 @@ export class RecentVideosComponent implements OnInit {
     const range = [current_file_index, current_file_index + this.pageSize];
     const fileTypeFilter = this.getFileTypeFilter();
     const favoriteFilter = this.getFavoriteFilter();
-    this.postsService.getAllFiles(sort, this.usePaginator ? range : null, this.search_mode ? this.search_text : null, fileTypeFilter as FileTypeFilter, favoriteFilter, this.sub_id, null, this.showHiddenCategories).subscribe(res => {
+    this.postsService.getAllFiles(sort, this.usePaginator ? range : null, this.search_mode ? this.search_text : null, fileTypeFilter as FileTypeFilter, favoriteFilter, this.sub_id, null, this.showHiddenCategories, this.showHiddenCategories && this.hiddenOnlyMode).subscribe(res => {
       this.file_count = res['file_count'];
       this.paged_data = res['files'];
       for (let i = 0; i < this.paged_data.length; i++) {
@@ -452,6 +478,43 @@ export class RecentVideosComponent implements OnInit {
 
   originalOrder = (): number => {
     return 0;
+  }
+
+  setFileCategory(info_obj): void {
+    const file: DatabaseFile = info_obj['file'];
+    const category = info_obj['category'];
+    const newCategory = category ? {uid: category.uid, name: category.name} : null;
+    this.postsService.updateFile(file.uid, {category: newCategory}).subscribe(res => {
+      if (res['success']) {
+        file.category = newCategory;
+        this.postsService.openSnackBar(
+          newCategory ? `Category set to ${newCategory.name}.` : 'Category removed.'
+        );
+        this.postsService.playlists_changed.next(true);
+        this.getAllFiles(true);
+      } else {
+        this.postsService.openSnackBar('Failed to update category.');
+      }
+    }, () => {
+      this.postsService.openSnackBar('Failed to update category.');
+    });
+  }
+
+  recategorizeFile(file: DatabaseFile): void {
+    this.postsService.recategorizeFile(file.uid).subscribe(res => {
+      if (res && res['success']) {
+        file.category = res['category'] || null;
+        this.postsService.openSnackBar(
+          file.category ? `Matched category: ${file.category.name}.` : 'No matching category rule; category cleared.'
+        );
+        this.postsService.playlists_changed.next(true);
+        this.getAllFiles(true);
+      } else {
+        this.postsService.openSnackBar('Failed to re-apply category rules.');
+      }
+    }, () => {
+      this.postsService.openSnackBar('Failed to re-apply category rules.');
+    });
   }
 
   toggleFavorite(file_obj): void {

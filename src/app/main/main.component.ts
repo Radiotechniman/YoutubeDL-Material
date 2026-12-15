@@ -263,6 +263,15 @@ export class MainComponent implements OnInit {
       }
     });
 
+    this.postsService.show_hidden_categories.subscribe(showHidden => {
+      if (!showHidden && this.selectedCategory) {
+        const stillVisible = this.postsService.getVisibleCategories().some(c => c.uid === this.selectedCategory);
+        if (!stillVisible) {
+          this.selectedCategory = '';
+        }
+      }
+    });
+
     this.iOS = this.platform.IOS;
 
     // get checkboxes

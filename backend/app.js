@@ -1058,9 +1058,10 @@ app.post('/api/getAllFiles', optionalJwt, async function (req, res) {
     const sub_id = req.body.sub_id;
     const category_uid = req.body.category_uid || null;
     const include_hidden = !!req.body.include_hidden;
+    const hidden_only = !!req.body.hidden_only;
     const uuid = req.isAuthenticated() ? req.user.uid : null;
 
-    const {files, file_count} = await files_api.getAllFiles(sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid, category_uid, include_hidden);
+    const {files, file_count} = await files_api.getAllFiles(sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid, category_uid, include_hidden, hidden_only);
 
     res.send({
         files: files,
@@ -1084,6 +1085,12 @@ app.post('/api/updateFile', optionalJwt, async function (req, res) {
             success: true
         });
     }
+});
+
+app.post('/api/recategorizeFile', optionalJwt, async function (req, res) {
+    const uid = req.body.uid;
+    const result = await categories_api.recategorizeFile(uid);
+    res.send(result);
 });
 
 app.post('/api/checkConcurrentStream', async (req, res) => {
@@ -1515,10 +1522,11 @@ app.post('/api/getPlaylists', optionalJwt, async (req, res) => {
     const uuid = req.isAuthenticated() ? req.user.uid : null;
     const include_categories = req.body.include_categories;
     const include_hidden = !!req.body.include_hidden;
+    const hidden_only = !!req.body.hidden_only;
 
-    let playlists = await db_api.getRecords('playlists', {user_uid: uuid});
+    let playlists = hidden_only ? [] : await db_api.getRecords('playlists', {user_uid: uuid});
     if (include_categories) {
-        const categories = await categories_api.getCategoriesAsPlaylists(include_hidden);
+        const categories = await categories_api.getCategoriesAsPlaylists(include_hidden, hidden_only);
         if (categories) {
             playlists = playlists.concat(categories);
         }

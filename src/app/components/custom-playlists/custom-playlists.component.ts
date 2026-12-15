@@ -36,12 +36,20 @@ export class CustomPlaylistsComponent implements OnInit {
         this.getAllPlaylists();
       }
     });
+
+    this.postsService.hidden_only_categories.subscribe(() => {
+      if (this.postsService.initialized) {
+        this.getAllPlaylists();
+      }
+    });
   }
 
   getAllPlaylists(): void {
     this.playlists_received = false;
     // must call getAllFiles as we need to get category playlists as well
-    this.postsService.getPlaylists(true, this.postsService.show_hidden_categories.value).subscribe(res => {
+    const showHidden = this.postsService.show_hidden_categories.value;
+    const hiddenOnly = showHidden && this.postsService.hidden_only_categories.value;
+    this.postsService.getPlaylists(true, showHidden, hiddenOnly).subscribe(res => {
       this.playlists = res['playlists'];
       this.playlists_received = true;
     });

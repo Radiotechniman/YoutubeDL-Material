@@ -29,4 +29,8 @@ export type GetAllFilesRequest = {
      * If true, includes files belonging to hidden categories
      */
     include_hidden?: boolean;
+    /**
+     * If true, returns only files belonging to hidden categories
+     */
+    hidden_only?: boolean;
 };

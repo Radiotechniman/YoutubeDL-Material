@@ -254,6 +254,51 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
 
             const allPlaylists = await categories_api.getCategoriesAsPlaylists(true);
             assert.strictEqual(allPlaylists.length, 2);
+
+            // hidden_only=true returns ONLY hidden category files and playlists
+            const hiddenOnlyRes = await files_api.getAllFiles(null, null, null, 'both', false, null, null, null, true, true);
+            assert.strictEqual(hiddenOnlyRes.file_count, 1);
+            assert.strictEqual(hiddenOnlyRes.files[0].title, 'Secret Video');
+
+            const hiddenOnlyPlaylists = await categories_api.getCategoriesAsPlaylists(true, true);
+            assert.strictEqual(hiddenOnlyPlaylists.length, 1);
+            assert.strictEqual(hiddenOnlyPlaylists[0].uid, 'cat-secret');
+        });
+
+        it('re-applies category rules on an existing file via recategorizeFile', async function () {
+            await db_api.insertRecordIntoTable('categories', {
+                uid: 'cat-private',
+                name: 'Private',
+                hidden: true,
+                custom_output: '',
+                rules: [
+                    { preceding_operator: null, property: 'webpage_url', comparator: 'includes', value: 'secret-domain.example' }
+                ]
+            });
+
+            const fileUid = uuid();
+            await db_api.insertRecordIntoTable('files', {
+                uid: fileUid,
+                title: 'Misclassified Clip',
+                url: 'https://secret-domain.example/watch/123',
+                isAudio: false,
+                duration: 30,
+                registered: 500,
+                category: null
+            });
+
+            const recat = await categories_api.recategorizeFile(fileUid);
+            assert.strictEqual(recat.success, true);
+            assert(recat.category && recat.category.uid === 'cat-private');
+
+            const updated = await db_api.getRecord('files', { uid: fileUid });
+            assert(updated && updated.category && updated.category.uid === 'cat-private');
+
+            // Changing URL so no rule matches clears the category
+            await db_api.updateRecord('files', { uid: fileUid }, { url: 'https://other.example/video' });
+            const cleared = await categories_api.recategorizeFile(fileUid);
+            assert.strictEqual(cleared.success, true);
+            assert.strictEqual(cleared.category, null);
         });
     });
 

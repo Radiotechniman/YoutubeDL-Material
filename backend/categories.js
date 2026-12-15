@@ -1,3 +1,5 @@
+const fs = require('fs-extra');
+const path = require('path');
 const utils = require('./utils');
 const logger = require('./logger');
 const db_api = require('./db');
@@ -128,12 +130,16 @@ async function getHiddenCategoryUIDs() {
     return new Set(categories.filter(c => !!c['hidden']).map(c => c['uid']));
 }
 
-async function getCategoriesAsPlaylists(include_hidden = false) {
+async function getCategoriesAsPlaylists(include_hidden = false, hidden_only = false) {
     const categories_as_playlists = [];
     const available_categories = await getCategories();
     if (available_categories) {
         for (let category of available_categories) {
-            if (!include_hidden && category['hidden']) continue;
+            if (hidden_only) {
+                if (!category['hidden']) continue;
+            } else if (!include_hidden && category['hidden']) {
+                continue;
+            }
             const files_that_match = await db_api.getRecords('files', {'category.uid': category['uid']});
             if (files_that_match && files_that_match.length > 0) {
                 const playlist_category = Object.assign({}, category);
@@ -147,6 +153,51 @@ async function getCategoriesAsPlaylists(include_hidden = false) {
         }
     }
     return categories_as_playlists;
+}
+
+async function recategorizeFile(file_uid) {
+    if (!file_uid) return { success: false, error: 'Missing file uid' };
+    const file_obj = await db_api.getRecord('files', {uid: file_uid});
+    if (!file_obj) return { success: false, error: 'File could not be found' };
+
+    let info_json = null;
+    if (file_obj.path) {
+        const basePath = path.isAbsolute(file_obj.path) ? file_obj.path : path.join(__dirname, file_obj.path);
+        const candidates = [
+            `${basePath}.info.json`,
+            `${utils.removeFileExtension(basePath)}.info.json`
+        ];
+        for (const candidate of candidates) {
+            if (await fs.pathExists(candidate)) {
+                try {
+                    info_json = await fs.readJSON(candidate);
+                    break;
+                } catch (e) {
+                    logger.warn(`Failed to read info JSON ${candidate} during recategorize: ${e.message}`);
+                }
+            }
+        }
+    }
+
+    const metadata = Object.assign({}, info_json || {}, {
+        title: file_obj.title || (info_json && info_json.title),
+        fulltitle: (info_json && info_json.fulltitle) || file_obj.title,
+        url: file_obj.url || (info_json && info_json.webpage_url),
+        webpage_url: (info_json && info_json.webpage_url) || file_obj.url,
+        uploader: file_obj.uploader || (info_json && info_json.uploader),
+        path: file_obj.path,
+        _filename: (info_json && info_json._filename) || file_obj.path
+    });
+
+    const matched_category = await categorize([metadata], file_obj.url || metadata.webpage_url);
+    const new_category = matched_category ? { uid: matched_category.uid, name: matched_category.name } : null;
+
+    await db_api.updateRecord('files', {uid: file_uid}, {category: new_category});
+
+    return {
+        success: true,
+        category: new_category
+    };
 }
 
 function applyCategoryRules(file_json, rules, category_name, source_url = null) {
@@ -217,5 +268,6 @@ module.exports = {
     getCategoriesAsPlaylists: getCategoriesAsPlaylists,
     resolveCategory: resolveCategory,
     getHiddenCategoryUIDs: getHiddenCategoryUIDs,
-    applyCategoryRules: applyCategoryRules
+    applyCategoryRules: applyCategoryRules,
+    recategorizeFile: recategorizeFile
 };

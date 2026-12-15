@@ -159,11 +159,34 @@ export class PostsService implements CanActivate {
     files_changed = new BehaviorSubject<boolean>(false);
     playlists_changed = new BehaviorSubject<boolean>(false);
     show_hidden_categories = new BehaviorSubject<boolean>(false);
+    hidden_only_categories = new BehaviorSubject<boolean>(false);
 
     toggleShowHiddenCategories(): boolean {
         const next = !this.show_hidden_categories.value;
+        if (!next && this.hidden_only_categories.value) {
+            this.hidden_only_categories.next(false);
+        }
+        if (next) {
+            this.reloadCategories();
+        }
         this.show_hidden_categories.next(next);
         return next;
+    }
+
+    toggleHiddenOnlyCategories(): boolean {
+        if (!this.show_hidden_categories.value) {
+            this.hidden_only_categories.next(false);
+            return false;
+        }
+        const next = !this.hidden_only_categories.value;
+        this.hidden_only_categories.next(next);
+        return next;
+    }
+
+    getVisibleCategories(): Category[] {
+        if (!this.categories) return [];
+        if (this.show_hidden_categories.value) return this.categories;
+        return this.categories.filter(c => !c.hidden);
     }
 
     // app status
@@ -389,14 +412,18 @@ export class PostsService implements CanActivate {
         return this.http.post<GetFileResponse>(this.path + 'getFile', body, this.httpOptions);
     }
 
-    getAllFiles(sort: Sort = null, range: number[] = null, text_search: string = null, file_type_filter: FileTypeFilter = FileTypeFilter.BOTH, favorite_filter = false, sub_id: string = null, category_uid: string = null, include_hidden = false) {
-        const body: GetAllFilesRequest = {sort: sort, range: range, text_search: text_search, file_type_filter: file_type_filter, favorite_filter: favorite_filter, sub_id: sub_id, category_uid: category_uid, include_hidden: include_hidden};
+    getAllFiles(sort: Sort = null, range: number[] = null, text_search: string = null, file_type_filter: FileTypeFilter = FileTypeFilter.BOTH, favorite_filter = false, sub_id: string = null, category_uid: string = null, include_hidden = false, hidden_only = false) {
+        const body: GetAllFilesRequest = {sort: sort, range: range, text_search: text_search, file_type_filter: file_type_filter, favorite_filter: favorite_filter, sub_id: sub_id, category_uid: category_uid, include_hidden: include_hidden, hidden_only: hidden_only};
         return this.http.post<GetAllFilesResponse>(this.path + 'getAllFiles', body, this.httpOptions);
     }
 
     updateFile(uid: string, change_obj: Object) {
         const body: UpdateFileRequest = {uid: uid, change_obj: change_obj};
         return this.http.post<SuccessObject>(this.path + 'updateFile', body, this.httpOptions);
+    }
+
+    recategorizeFile(uid: string) {
+        return this.http.post<{success: boolean, category?: Category, error?: string}>(this.path + 'recategorizeFile', {uid: uid}, this.httpOptions);
     }
 
     downloadFileFromServer(uid: string, uuid: string = null) {
@@ -509,8 +536,8 @@ export class PostsService implements CanActivate {
         return this.http.post<GetPlaylistResponse>(this.path + 'getPlaylist', body, this.httpOptions);
     }
 
-    getPlaylists(include_categories = false, include_hidden = false) {
-        return this.http.post<GetPlaylistsRequest>(this.path + 'getPlaylists', {include_categories: include_categories, include_hidden: include_hidden}, this.httpOptions);
+    getPlaylists(include_categories = false, include_hidden = false, hidden_only = false) {
+        return this.http.post<GetPlaylistsRequest>(this.path + 'getPlaylists', {include_categories: include_categories, include_hidden: include_hidden, hidden_only: hidden_only}, this.httpOptions);
     }
 
     incrementViewCount(file_uid, sub_id, uuid) {

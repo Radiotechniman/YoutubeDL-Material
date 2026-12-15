@@ -331,7 +331,7 @@ exports.filterOutHiddenFiles = async (files, include_hidden = false) => {
     return files.filter(file => !(file && file.category && hidden_uids.has(file.category.uid)));
 }
 
-exports.getAllFiles = async (sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid, category_uid = null, include_hidden = false) => {
+exports.getAllFiles = async (sort, range, text_search, file_type_filter, favorite_filter, sub_id, uuid, category_uid = null, include_hidden = false, hidden_only = false) => {
     const filter_obj = {user_uid: uuid};
     const regex = true;
     if (text_search) {
@@ -352,6 +352,13 @@ exports.getAllFiles = async (sort, range, text_search, file_type_filter, favorit
 
     if (category_uid) {
         filter_obj['category.uid'] = category_uid;
+    } else if (hidden_only) {
+        const hidden_uids = await categories_api.getHiddenCategoryUIDs();
+        if (hidden_uids.size > 0) {
+            filter_obj['category.uid'] = {$in: Array.from(hidden_uids)};
+        } else {
+            return {files: [], file_count: 0};
+        }
     } else if (!include_hidden) {
         const hidden_uids = await categories_api.getHiddenCategoryUIDs();
         if (hidden_uids.size > 0) {

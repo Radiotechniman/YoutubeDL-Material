@@ -9,7 +9,7 @@ import localeES from '@angular/common/locales/es';
 import localeDE from '@angular/common/locales/de';
 import localeZH from '@angular/common/locales/zh';
 import localeNB from '@angular/common/locales/nb';
-import { DatabaseFile } from 'api-types';
+import { Category, DatabaseFile } from 'api-types';
 
 registerLocaleData(localeGB);
 registerLocaleData(localeFR);
@@ -50,11 +50,15 @@ export class UnifiedFileCardComponent implements OnInit {
   @Input() baseStreamPath = null;
   @Input() jwtString = null;
   @Input() availablePlaylists = null;
+  @Input() availableCategories: Category[] = [];
+  @Input() showCategoryMenu = false;
   @Output() goToFile = new EventEmitter<any>();
   @Output() toggleFavorite = new EventEmitter<DatabaseFile>();
   @Output() goToSubscription = new EventEmitter<any>();
   @Output() deleteFile = new EventEmitter<any>();
   @Output() addFileToPlaylist = new EventEmitter<any>();
+  @Output() setFileCategory = new EventEmitter<any>();
+  @Output() recategorizeFile = new EventEmitter<any>();
   @Output() editPlaylist = new EventEmitter<any>();
 
 
@@ -95,6 +99,17 @@ export class UnifiedFileCardComponent implements OnInit {
       file: this.file_obj,
       playlist_id: playlist_id
     });
+  }
+
+  emitSetFileCategory(category: Category) {
+    this.setFileCategory.emit({
+      file: this.file_obj,
+      category: category
+    });
+  }
+
+  emitRecategorizeFile() {
+    this.recategorizeFile.emit(this.file_obj);
   }
 
   navigateToFile(event) {

@@ -57,6 +57,10 @@ export class VideoInfoDialogComponent implements OnInit {
 
     this.postsService.updateFile(this.file.uid, change_obj).subscribe(res => {
       this.getFile();
+      if ('category' in change_obj) {
+        this.postsService.files_changed.next(true);
+        this.postsService.playlists_changed.next(true);
+      }
     });
   }
 
@@ -74,6 +78,14 @@ export class VideoInfoDialogComponent implements OnInit {
 
   uploadDateChanged(event): void {
     this.new_file.upload_date = this.datePipe.transform(event.value, 'yyyy-MM-dd');
+  }
+
+  getAvailableCategories(): Category[] {
+    const visible = this.postsService.getVisibleCategories();
+    if (this.category && this.category.uid && !visible.some(c => c.uid === this.category.uid)) {
+      return [...visible, this.category];
+    }
+    return visible;
   }
 
   categoryChanged(event): void {

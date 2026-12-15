@@ -34,6 +34,24 @@
                     <button *ngIf="(playlist.type === 'audio') === file_obj.isAudio" [disabled]="playlist.uids?.includes(file_obj.uid)" (click)="emitAddFileToPlaylist(playlist.id)" mat-menu-item>{{playlist.name}}</button>
                 </ng-container>
             </mat-menu>
+            <ng-container *ngIf="showCategoryMenu">
+                <button [matMenuTriggerFor]="setcategory" mat-menu-item><mat-icon>label</mat-icon>&nbsp;<ng-container i18n="Category menu item">Category</ng-container></button>
+                <mat-menu #setcategory="matMenu">
+                    <button (click)="emitSetFileCategory(null)" mat-menu-item>
+                        <mat-icon>{{!file_obj.category ? 'check' : 'label_off'}}</mat-icon>
+                        <span>None</span>
+                    </button>
+                    <button *ngFor="let category of availableCategories" (click)="emitSetFileCategory(category)" mat-menu-item>
+                        <mat-icon>{{file_obj.category && file_obj.category.uid === category.uid ? 'check' : (category.hidden ? 'visibility_off' : 'label')}}</mat-icon>
+                        <span>{{category.name}}</span>
+                    </button>
+                    <mat-divider *ngIf="availableCategories && availableCategories.length > 0"></mat-divider>
+                    <button (click)="emitRecategorizeFile()" mat-menu-item>
+                        <mat-icon>autorenew</mat-icon>
+                        <span>Re-apply rules</span>
+                    </button>
+                </mat-menu>
+            </ng-container>
             <mat-divider></mat-divider>
             <button *ngIf="file_obj.sub_id" (click)="emitDeleteFile()" mat-menu-item><mat-icon>restore</mat-icon><ng-container i18n="Delete and redownload subscription video button">Delete and redownload</ng-container></button>
             <button *ngIf="!file_obj.sub_id" (click)="emitDeleteFile()" mat-menu-item><mat-icon>delete</mat-icon><ng-container i18n="Delete video button">Delete</ng-container></button>
