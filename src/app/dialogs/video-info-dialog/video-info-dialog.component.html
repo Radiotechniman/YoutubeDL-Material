@@ -18,6 +18,18 @@
             <mat-icon>link</mat-icon>
         </button>
     </mat-form-field>
+    <mat-form-field *ngIf="stream_url" class="info-field">
+        <mat-label i18n="Stream URL">Stream URL</mat-label>
+        <input #streamUrlInput [value]="stream_url" matInput readonly (click)="streamUrlInput.select()">
+        <div matSuffix style="display: flex;">
+            <button mat-icon-button [cdkCopyToClipboard]="stream_url" (click)="copiedStreamUrl()" matTooltip="Copy stream URL">
+                <mat-icon>content_copy</mat-icon>
+            </button>
+            <button mat-icon-button (click)="window.open(stream_url, '_blank')" matTooltip="Open stream URL">
+                <mat-icon>open_in_new</mat-icon>
+            </button>
+        </div>
+    </mat-form-field>
     <mat-form-field class="info-field">
         <mat-label i18n="Uploader">Uploader</mat-label>
         <input [(ngModel)]="new_file.uploader" matInput [disabled]="!editing">

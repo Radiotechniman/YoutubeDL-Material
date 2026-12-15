@@ -21,6 +21,11 @@ export class VideoInfoDialogComponent implements OnInit {
   initialized = false;
   retrieving_file = false;
   write_access = false;
+  stream_url: string = null;
+
+  private readonly STREAMABLE_EXTENSIONS = new Set([
+    'mp4', 'm4v', 'webm', 'mov', 'ogv', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wav'
+  ]);
 
   constructor(@Inject(MAT_DIALOG_DATA) public data: any, public postsService: PostsService, private datePipe: DatePipe) { }
 
@@ -45,7 +50,35 @@ export class VideoInfoDialogComponent implements OnInit {
 
     // we need to align whether missing category is null or undefined. this line helps with that.
     if (!this.file.category) { this.new_file.category = null; this.file.category = null; }
+    this.stream_url = this.buildStreamUrl(this.file);
     this.initialized = true;
+  }
+
+  buildStreamUrl(file: DatabaseFile): string {
+    if (!file || !file.uid) return null;
+    const filePath = file.path || '';
+    const dotIdx = filePath.lastIndexOf('.');
+    const ext = dotIdx !== -1 ? filePath.substring(dotIdx + 1).toLowerCase() : (file.isAudio ? 'mp3' : 'mp4');
+    if (!this.STREAMABLE_EXTENSIONS.has(ext)) {
+      return null;
+    }
+
+    let url = `${this.postsService.path}stream/${encodeURIComponent(file.uid)}.${ext}`;
+    const params: string[] = [];
+    if (file.sub_id) {
+      params.push(`sub_id=${encodeURIComponent(file.sub_id)}`);
+    }
+    if (this.postsService.isLoggedIn && this.postsService.token) {
+      params.push(`jwt=${encodeURIComponent(this.postsService.token)}`);
+    }
+    if (params.length > 0) {
+      url += `?${params.join('&')}`;
+    }
+    return url;
+  }
+
+  copiedStreamUrl(): void {
+    this.postsService.openSnackBar($localize`Copied to clipboard!`);
   }
 
   saveChanges(): void {

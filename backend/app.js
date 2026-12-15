@@ -652,7 +652,11 @@ const optionalJwt = async function (req, res, next) {
         // check if shared video
         const using_body = req.body && req.body.uuid;
         const uuid = using_body ? req.body.uuid : req.query.uuid;
-        const uid = using_body ? req.body.uid : req.query.uid;
+        let uid = using_body ? req.body.uid : req.query.uid;
+        if (!uid && req.path.includes('/api/stream/')) {
+            const rawPart = decodeURIComponent(req.path.split('/api/stream/')[1] || '');
+            uid = rawPart.replace(/\.[^.]+$/, '');
+        }
         const playlist_id = using_body ? req.body.playlist_id : req.query.playlist_id;
         const file = !playlist_id ? auth_api.getUserVideo(uuid, uid, true) : await files_api.getPlaylist(playlist_id, uuid, true);
         if (file) {
@@ -1798,13 +1802,23 @@ app.post('/api/generateNewAPIKey', optionalJwt, function (req, res) {
 
 // Streaming API calls
 
-app.get('/api/stream', optionalJwt, async (req, res) => {
-    const type = req.query.type;
+const STREAM_MIME_TYPES = {
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+    '.ogv': 'video/ogg',
+    '.mp3': 'audio/mpeg',
+    '.m4a': 'audio/mp4',
+    '.aac': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.wav': 'audio/wav'
+};
+
+async function handleStreamRequest(req, res, uid, type) {
     const uuid = req.query.uuid ? req.query.uuid : (req.user ? req.user.uid : null);
     const sub_id = req.query.sub_id;
-    const mimetype = type === 'audio' ? 'audio/mp3' : 'video/mp4';
-    var head;
-    let uid = decodeURIComponent(req.query.uid);
 
     let file_path = null;
     let file_obj = null;
@@ -1812,48 +1826,79 @@ app.get('/api/stream', optionalJwt, async (req, res) => {
     const multiUserMode = config_api.getConfigItem('ytdl_multi_user_mode');
     if (!multiUserMode || req.isAuthenticated() || req.can_watch) {
         file_obj = await files_api.getVideo(uid, uuid, sub_id);
-        if (file_obj) file_path = file_obj['path'];
-        else file_path = null;
+        if (file_obj && file_obj['path']) {
+            file_path = path.isAbsolute(file_obj['path']) ? file_obj['path'] : path.join(__dirname, file_obj['path']);
+        }
     }
-    if (!fs.existsSync(file_path)) {
+    if (!file_path || !fs.existsSync(file_path)) {
         logger.error(`File ${file_path} could not be found! UID: ${uid}, ID: ${file_obj && file_obj.id}`);
+        res.sendStatus(404);
         return;
     }
+
+    const ext = path.extname(file_path).toLowerCase();
+    const mimetype = STREAM_MIME_TYPES[ext] || (type === 'audio' || (file_obj && file_obj.isAudio) ? 'audio/mpeg' : 'video/mp4');
     const stat = fs.statSync(file_path);
     const fileSize = stat.size;
     const range = req.headers.range;
+
     if (range) {
-        const parts = range.replace(/bytes=/, "").split("-")
-        const start = parseInt(parts[0], 10)
-        const end = parts[1]
-        ? parseInt(parts[1], 10)
-        : fileSize-1
-        const chunksize = (end-start)+1
-        const file = fs.createReadStream(file_path, {start, end})
+        const parts = range.replace(/bytes=/, "").split("-");
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        if (isNaN(start) || isNaN(end) || start < 0 || end >= fileSize || start > end) {
+            res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+            res.end();
+            return;
+        }
+        const chunksize = (end - start) + 1;
+        const head = {
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': chunksize,
+            'Content-Type': mimetype,
+        };
+        res.writeHead(206, head);
+        if (req.method === 'HEAD') {
+            res.end();
+            return;
+        }
+        const file = fs.createReadStream(file_path, {start, end});
         if (config_api.descriptors[uid]) config_api.descriptors[uid].push(file);
         else                            config_api.descriptors[uid] = [file];
         file.on('close', function() {
             let index = config_api.descriptors[uid].indexOf(file);
-            config_api.descriptors[uid].splice(index, 1);
+            if (index !== -1) config_api.descriptors[uid].splice(index, 1);
             logger.debug('Successfully closed stream and removed file reference.');
         });
-        head = {
-        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunksize,
-        'Content-Type': mimetype,
-        }
-        res.writeHead(206, head);
         file.pipe(res);
     } else {
-        head = {
-        'Accept-Ranges': 'bytes',
-        'Content-Length': fileSize,
-        'Content-Type': mimetype,
+        const head = {
+            'Accept-Ranges': 'bytes',
+            'Content-Length': fileSize,
+            'Content-Type': mimetype,
+        };
+        res.writeHead(200, head);
+        if (req.method === 'HEAD') {
+            res.end();
+            return;
         }
-        res.writeHead(200, head)
-        fs.createReadStream(file_path).pipe(res)
+        fs.createReadStream(file_path).pipe(res);
     }
+}
+
+app.get('/api/stream', optionalJwt, async (req, res) => {
+    const type = req.query.type;
+    const uid = req.query.uid ? decodeURIComponent(req.query.uid) : null;
+    await handleStreamRequest(req, res, uid, type);
+});
+
+app.get('/api/stream/:file', optionalJwt, async (req, res) => {
+    const rawFile = decodeURIComponent(req.params.file || '');
+    const ext = path.extname(rawFile).toLowerCase();
+    const uid = ext ? rawFile.slice(0, -ext.length) : rawFile;
+    const inferredType = ['.mp3', '.m4a', '.aac', '.ogg', '.opus', '.wav'].includes(ext) ? 'audio' : 'video';
+    await handleStreamRequest(req, res, uid, req.query.type || inferredType);
 });
 
 app.get('/api/thumbnail/:path', optionalJwt, async (req, res) => {

@@ -6,18 +6,23 @@ const path = require('path');
 const fs = require('fs-extra');
 const { spawn } = require('child_process');
 
-function httpRequest(port, method, urlPath, body = null) {
+function httpRequest(port, method, urlPath, body = null, extraHeaders = {}) {
     return new Promise((resolve, reject) => {
         const payload = body ? JSON.stringify(body) : null;
+        const headers = Object.assign(
+            {},
+            payload ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload)
+            } : {},
+            extraHeaders
+        );
         const req = http.request({
             hostname: '127.0.0.1',
             port,
             path: urlPath,
             method,
-            headers: payload ? {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(payload)
-            } : {}
+            headers
         }, res => {
             const chunks = [];
             res.on('data', chunk => chunks.push(chunk));
@@ -225,5 +230,27 @@ describe('HTTP GET Download & Categories API integration', function () {
 
         const missingFile = await httpRequest(port, 'GET', `/api/downloadFile/nonexistent-uid?apiKey=${apiKey}`);
         assert.strictEqual(missingFile.status, 404);
+    });
+
+    it('streams directly via GET/HEAD/Range on /api/stream/:uid.mp4 without requiring apiKey', async function () {
+        const fullRes = await httpRequest(port, 'GET', '/api/stream/file-uid-1.mp4');
+        assert.strictEqual(fullRes.status, 200);
+        assert.strictEqual(fullRes.headers['content-type'], 'video/mp4');
+        assert.strictEqual(fullRes.headers['accept-ranges'], 'bytes');
+        assert.strictEqual(fullRes.raw, 'FAKE_MP4_BYTES');
+
+        const headRes = await httpRequest(port, 'HEAD', '/api/stream/file-uid-1.mp4');
+        assert.strictEqual(headRes.status, 200);
+        assert.strictEqual(headRes.headers['content-type'], 'video/mp4');
+        assert.strictEqual(headRes.headers['content-length'], String('FAKE_MP4_BYTES'.length));
+        assert.strictEqual(headRes.raw, '');
+
+        const rangeRes = await httpRequest(port, 'GET', '/api/stream/file-uid-1.mp4', null, { Range: 'bytes=0-3' });
+        assert.strictEqual(rangeRes.status, 206);
+        assert.strictEqual(rangeRes.headers['content-range'], 'bytes 0-3/14');
+        assert.strictEqual(rangeRes.raw, 'FAKE');
+
+        const missingStream = await httpRequest(port, 'GET', '/api/stream/nonexistent-uid.mp4');
+        assert.strictEqual(missingStream.status, 404);
     });
 });
