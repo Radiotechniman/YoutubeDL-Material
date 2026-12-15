@@ -533,7 +533,11 @@ exports.generateArgs = async (url, type, options, user_uid = null, simulated = f
         if (qualityPath) downloadConfig.push(...qualityPath);
 
         if (!is_audio && default_downloader === 'yt-dlp') {
-            downloadConfig.push('--remux-video', 'mp4');
+            downloadConfig.push(
+                '--remux-video', 'mp4',
+                '--postprocessor-args', 'Merger+ffmpeg_o:-movflags +faststart',
+                '--postprocessor-args', 'VideoRemuxer+ffmpeg_o:-movflags +faststart'
+            );
         }
 
         if (is_audio && !options.skip_audio_args) {

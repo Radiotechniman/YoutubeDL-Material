@@ -1833,6 +1833,7 @@ app.get('/api/stream', optionalJwt, async (req, res) => {
         file.pipe(res);
     } else {
         head = {
+        'Accept-Ranges': 'bytes',
         'Content-Length': fileSize,
         'Content-Type': mimetype,
         }

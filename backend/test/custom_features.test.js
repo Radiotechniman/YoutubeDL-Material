@@ -95,6 +95,7 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
             assert(args.includes('bestvideo+bestaudio/best'), `Expected fallback format in args: ${args.join(' ')}`);
             assert(args.includes('--merge-output-format'));
             assert(args.includes('--remux-video'));
+            assert(args.some(a => a.includes('+faststart')), 'Expected +faststart postprocessor args for seekable MP4s');
         });
 
         it('injects modern yt-dlp value args cleanly', async function () {

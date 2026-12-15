@@ -36,20 +36,67 @@ exports.setTranscoder = (fn) => {
     custom_transcoder = fn;
 };
 
-async function probeDurationSeconds(filePath) {
+async function probeMediaInfo(filePath) {
     try {
         const { stdout } = await execa('ffprobe', [
             '-v', 'error',
-            '-show_entries', 'format=duration',
-            '-of', 'default=noprint_wrappers=1:nokey=1',
+            '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height',
+            '-of', 'json',
             filePath
         ]);
-        const parsed = parseFloat((stdout || '').trim());
-        return !isNaN(parsed) && parsed > 0 ? parsed : null;
+        const parsed = JSON.parse(stdout || '{}');
+        const duration = parsed.format && parsed.format.duration ? parseFloat(parsed.format.duration) : null;
+        const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+        const videoStream = streams.find(s => s.codec_type === 'video');
+        const audioStream = streams.find(s => s.codec_type === 'audio');
+        return {
+            duration: duration && !isNaN(duration) && duration > 0 ? duration : null,
+            width: videoStream && videoStream.width ? Number(videoStream.width) : null,
+            height: videoStream && videoStream.height ? Number(videoStream.height) : null,
+            vcodec: videoStream ? videoStream.codec_name : null,
+            acodec: audioStream ? audioStream.codec_name : null
+        };
     } catch (err) {
-        logger.warn(`ffprobe duration lookup failed for ${filePath}: ${err.message}`);
-        return null;
+        logger.warn(`ffprobe metadata lookup failed for ${filePath}: ${err.message}`);
+        return { duration: null, width: null, height: null, vcodec: null, acodec: null };
     }
+}
+
+async function prepareVideoFaststartForTelegram(filePath, durationHintSec = null) {
+    const info = await probeMediaInfo(filePath);
+    const effectiveDuration = info.duration || (durationHintSec ? utils.durationStringToNumber(durationHintSec) : null);
+    info.duration = effectiveDuration;
+
+    // If codec is already H.264 + AAC/MP3, do a fast (<1s) lossless remux with +faststart so Telegram can seek immediately
+    const isTelegramNativeVideo = info.vcodec === 'h264' && (!info.acodec || info.acodec === 'aac' || info.acodec === 'mp3');
+    if (isTelegramNativeVideo) {
+        const tempPath = path.join(os.tmpdir(), `ytdl-tg-faststart-${crypto.randomBytes(6).toString('hex')}.mp4`);
+        try {
+            await execa('ffmpeg', ['-y', '-i', filePath, '-c', 'copy', '-movflags', '+faststart', tempPath], { maxBuffer: Infinity });
+            if (fs.existsSync(tempPath) && fs.statSync(tempPath).size > 0 && fs.statSync(tempPath).size <= TELEGRAM_MAX_FILE_BYTES) {
+                return { uploadPath: tempPath, cleanupPath: tempPath, mediaInfo: info };
+            }
+            await fs.remove(tempPath).catch(() => {});
+        } catch (err) {
+            logger.warn(`Faststart remux failed (${err.message}); using original file.`);
+            await fs.remove(tempPath).catch(() => {});
+        }
+        return { uploadPath: filePath, cleanupPath: null, mediaInfo: info };
+    }
+
+    // If video uses VP9/AV1/HEVC/etc., re-encode to H.264/AAC + faststart so seeking works on all Telegram clients
+    if (info.vcodec && info.vcodec !== 'h264' && effectiveDuration && effectiveDuration <= MAX_TRANSCODE_DURATION_SEC) {
+        try {
+            const transcoded = await exports.transcodeForTelegram(filePath, false, effectiveDuration);
+            const transcodedInfo = await probeMediaInfo(transcoded.outputPath);
+            if (!transcodedInfo.duration) transcodedInfo.duration = effectiveDuration;
+            return { uploadPath: transcoded.outputPath, cleanupPath: transcoded.outputPath, mediaInfo: transcodedInfo };
+        } catch (err) {
+            logger.warn(`Non-H.264 Telegram transcode failed (${err.message}); falling back to original file.`);
+        }
+    }
+
+    return { uploadPath: filePath, cleanupPath: null, mediaInfo: info };
 }
 
 exports.buildTelegramTranscodeArgs = (inputPath, outputPath, isAudio, durationSec) => {
@@ -81,6 +128,9 @@ exports.buildTelegramTranscodeArgs = (inputPath, outputPath, isAudio, durationSe
         '-vf', `scale=-2:'min(${maxHeight},ih)'`,
         '-c:v', 'libx264',
         '-preset', 'veryfast',
+        '-g', '60',
+        '-keyint_min', '30',
+        '-sc_threshold', '0',
         '-b:v', `${videoKbps}k`,
         '-maxrate', `${maxrateKbps}k`,
         '-bufsize', `${bufsizeKbps}k`,
@@ -100,7 +150,8 @@ exports.transcodeForTelegram = async (inputPath, isAudio, durationHintSec = null
 
     let durationSec = durationHintSec ? utils.durationStringToNumber(durationHintSec) : null;
     if (!durationSec || isNaN(durationSec) || durationSec <= 0) {
-        durationSec = await probeDurationSeconds(inputPath);
+        const probed = await probeMediaInfo(inputPath);
+        durationSec = probed.duration;
     }
     if (!durationSec || durationSec > MAX_TRANSCODE_DURATION_SEC) {
         throw new Error(durationSec ? `Video duration (${Math.round(durationSec / 60)} min) exceeds transcode limit` : 'Could not determine media duration');
@@ -151,7 +202,7 @@ function isValidHttpUrl(urlStr) {
     }
 }
 
-async function sendMediaWithFallback(bot, chatId, mediaPath, isAudio, fileMeta, htmlCaption, plainCaption) {
+async function sendMediaWithFallback(bot, chatId, mediaPath, isAudio, fileMeta, htmlCaption, plainCaption, mediaInfo = null) {
     const fileOptions = {
         filename: sanitizeUploadFilename(mediaPath, isAudio),
         contentType: isAudio ? 'audio/mpeg' : 'video/mp4'
@@ -166,9 +217,13 @@ async function sendMediaWithFallback(bot, chatId, mediaPath, isAudio, fileMeta, 
         if (isAudio) {
             opts.title = (fileMeta.title || 'Audio').substring(0, 128);
             if (fileMeta.uploader) opts.performer = String(fileMeta.uploader).substring(0, 128);
+            if (mediaInfo && mediaInfo.duration) opts.duration = Math.round(mediaInfo.duration);
             return await bot.sendAudio(chatId, stream, opts, fileOptions);
         } else {
             opts.supports_streaming = true;
+            if (mediaInfo && mediaInfo.duration) opts.duration = Math.round(mediaInfo.duration);
+            if (mediaInfo && mediaInfo.width) opts.width = Math.round(mediaInfo.width);
+            if (mediaInfo && mediaInfo.height) opts.height = Math.round(mediaInfo.height);
             return await bot.sendVideo(chatId, stream, opts, fileOptions);
         }
     };
@@ -602,6 +657,10 @@ exports.onDownloadComplete = async (download, file_objs) => {
                 const transcoded = await exports.transcodeForTelegram(filePath, !!file.isAudio, file.duration);
                 transcodedPath = transcoded.outputPath;
                 const transcodedSizeLabel = formatBytes(transcoded.sizeBytes) || 'onbekend';
+                const transcodedInfo = await probeMediaInfo(transcodedPath);
+                if (!transcodedInfo.duration && file.duration) {
+                    transcodedInfo.duration = utils.durationStringToNumber(file.duration);
+                }
 
                 await active_bot.sendChatAction(chatId, file.isAudio ? 'upload_audio' : 'upload_video').catch(() => {});
                 const catTag = file.category && file.category.name ? ` [${escapeHtml(file.category.name)}]` : '';
@@ -612,7 +671,7 @@ exports.onDownloadComplete = async (download, file_objs) => {
                 const plainCaption = `${shortTitle}\nTelegram-versie: ${transcodedSizeLabel} (Origineel: ${sizeLabel})\nOrigineel: ${playerUrl}`;
 
                 logger.info(`Uploading transcoded Telegram media (${transcodedSizeLabel}) to chat ${chatId}...`);
-                await sendMediaWithFallback(active_bot, chatId, transcodedPath, !!file.isAudio, file, htmlCaption, plainCaption);
+                await sendMediaWithFallback(active_bot, chatId, transcodedPath, !!file.isAudio, file, htmlCaption, plainCaption, transcodedInfo);
                 logger.info(`Successfully uploaded transcoded Telegram media for ${file.uid}.`);
             } catch (err) {
                 logger.error(`Failed to transcode/upload oversized Telegram file: ${err.message}`);
@@ -627,20 +686,37 @@ exports.onDownloadComplete = async (download, file_objs) => {
             continue;
         }
 
+        let cleanupTempPath = null;
         try {
-            logger.info(`Uploading downloaded media (${sizeLabel}) directly to Telegram chat ${chatId}: ${filePath}`);
+            logger.info(`Preparing downloaded media (${sizeLabel}) for Telegram chat ${chatId}: ${filePath}`);
             await active_bot.sendChatAction(chatId, file.isAudio ? 'upload_audio' : 'upload_video').catch(() => {});
+            let uploadPath = filePath;
+            let mediaInfo = {
+                duration: file.duration ? utils.durationStringToNumber(file.duration) : null,
+                width: null,
+                height: file.height || null
+            };
+            if (!file.isAudio) {
+                const prepared = await prepareVideoFaststartForTelegram(filePath, file.duration);
+                uploadPath = prepared.uploadPath;
+                cleanupTempPath = prepared.cleanupPath;
+                mediaInfo = prepared.mediaInfo;
+            }
             const catTag = file.category && file.category.name ? ` [${escapeHtml(file.category.name)}]` : '';
             const htmlCaption = `<b>${escapeHtml(shortTitle)}</b>${catTag}`;
             const plainCaption = `${shortTitle}${file.category && file.category.name ? ` [${file.category.name}]` : ''}`;
 
-            await sendMediaWithFallback(active_bot, chatId, filePath, !!file.isAudio, file, htmlCaption, plainCaption);
+            await sendMediaWithFallback(active_bot, chatId, uploadPath, !!file.isAudio, file, htmlCaption, plainCaption, mediaInfo);
             logger.info(`Successfully uploaded Telegram media for ${file.uid}.`);
         } catch (err) {
             logger.error(`Failed to upload downloaded file to Telegram: ${err.message}`);
             const fallbackText = `✅ Download klaar: ${shortTitle} (${sizeLabel})\n⚠️ Versturen in Telegram mislukte: ${err.message}\nOpenen: ${playerUrl}\nDownloaden: ${directFileUrl}`;
             await active_bot.sendMessage(chatId, fallbackText, { disable_web_page_preview: true })
                 .catch(e2 => logger.error(`Failed to send Telegram upload error fallback: ${e2.message}`));
+        } finally {
+            if (cleanupTempPath) {
+                await fs.remove(cleanupTempPath).catch(() => {});
+            }
         }
     }
 };
