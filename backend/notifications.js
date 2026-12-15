@@ -23,8 +23,8 @@ const NOTIFICATION_TYPE_TO_TITLE = {
 
 const NOTIFICATION_TYPE_TO_BODY = {
     task_finished: (notification) => notification['data']['task_title'],
-    download_complete: (notification) => {return `${notification['data']['file_title']}\nOriginal URL: ${notification['data']['original_url']}`},
-    download_error: (notification) => {return `Error: ${notification['data']['download_error_message']}\nError code: ${notification['data']['download_error_type']}\n\nOriginal URL: ${notification['data']['download_url']}`}
+    download_complete: (notification) => `${notification['data']['file_title']}`,
+    download_error: (notification) => `Error: ${notification['data']['download_error_message']}\nError code: ${notification['data']['download_error_type']}`
 }
 
 const NOTIFICATION_TYPE_TO_URL = {
@@ -39,7 +39,7 @@ const NOTIFICATION_TYPE_TO_THUMBNAIL = {
     download_error: () => null
 }
 
-exports.sendNotification = async (notification) => {
+exports.sendNotification = async (notification, options = {}) => {
     // info necessary if we are using 3rd party APIs
     const type = notification['type'];
 
@@ -57,7 +57,7 @@ exports.sendNotification = async (notification) => {
     if (config_api.getConfigItem('ytdl_use_gotify_API') && config_api.getConfigItem('ytdl_gotify_server_url') && config_api.getConfigItem('ytdl_gotify_app_token')) {
         sendGotifyNotification(data);
     }
-    if (config_api.getConfigItem('ytdl_use_telegram_API') && config_api.getConfigItem('ytdl_telegram_bot_token') && config_api.getConfigItem('ytdl_telegram_chat_id')) {
+    if (!options.skipTelegram && config_api.getConfigItem('ytdl_use_telegram_API') && config_api.getConfigItem('ytdl_telegram_bot_token') && config_api.getConfigItem('ytdl_telegram_chat_id')) {
         exports.sendTelegramNotification(data);
     }
     if (config_api.getConfigItem('ytdl_webhook_url')) {
@@ -84,18 +84,18 @@ exports.sendTaskNotification = async (task_obj, confirmed) => {
     return await exports.sendNotification(notification);
 }
 
-exports.sendDownloadNotification = async (file, user_uid) => {
+exports.sendDownloadNotification = async (file, user_uid, options = {}) => {
     if (!notificationEnabled('download_complete')) return;
     const data = {file_uid: file.uid, file_title: file.title, file_thumbnail: file.thumbnailURL, original_url: file.url};
     const notification = exports.createNotification('download_complete', ['play'], data, user_uid);
-    return await exports.sendNotification(notification);
+    return await exports.sendNotification(notification, options);
 }
 
-exports.sendDownloadErrorNotification = async (download, user_uid, error_message, error_type = null) => {
+exports.sendDownloadErrorNotification = async (download, user_uid, error_message, error_type = null, options = {}) => {
     if (!notificationEnabled('download_error')) return;
     const data = {download_uid: download.uid, download_url: download.url, download_error_message: error_message, download_error_type: error_type};
     const notification = exports.createNotification('download_error', ['view_download_error', 'retry_download'], data, user_uid);
-    return await exports.sendNotification(notification);
+    return await exports.sendNotification(notification, options);
 }
 
 exports.createNotification = (type, actions, data, user_uid) => {
@@ -207,8 +207,9 @@ exports.sendTelegramNotification = async ({body, title, type, url, thumbnail}) =
     }
     
     logger.verbose('Sending notification to Telegram');
-    if (thumbnail) await telegram_bot.sendPhoto(chat_id, thumbnail);
-    telegram_bot.sendMessage(chat_id, `<b>${title}</b>\n\n${body}\n<a href="${url}">${url}</a>`, {parse_mode: 'HTML'});
+    telegram_bot.sendMessage(chat_id, `<b>${title}</b>\n\n${body}\n<a href="${url}">${url}</a>`, {parse_mode: 'HTML', disable_web_page_preview: true}).catch(err => {
+        logger.error(`Failed to send Telegram notification: ${err.message}`);
+    });
 }
 
 // Discord

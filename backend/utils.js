@@ -485,7 +485,17 @@ exports.getArchiveFolder = (type, user_uid = null, sub = null) => {
 }
 
 exports.getBaseURL = () => {
-    return `${config_api.getConfigItem('ytdl_url')}:${config_api.getConfigItem('ytdl_port')}`
+    const rawUrl = (config_api.getConfigItem('ytdl_url') || 'http://localhost').trim().replace(/\/+$/, '');
+    const port = config_api.getConfigItem('ytdl_port');
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.port || parsed.protocol === 'https:') {
+            return rawUrl;
+        }
+        return port ? `${rawUrl}:${port}` : rawUrl;
+    } catch (e) {
+        return port ? `${rawUrl}:${port}` : rawUrl;
+    }
 }
 
 exports.updateLoggerLevel = (new_logger_level) => {

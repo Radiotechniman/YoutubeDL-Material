@@ -68,6 +68,25 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
             const size = utils.getExpectedFileSize([{ title: 'No format_id' }]);
             assert.strictEqual(size, 0);
         });
+
+        it('builds clean getBaseURL without duplicate ports or :17442 on HTTPS URLs', function () {
+            const prevUrl = config_api.getConfigItem('ytdl_url');
+            const prevPort = config_api.getConfigItem('ytdl_port');
+            try {
+                config_api.setConfigItem('ytdl_port', '17442');
+                config_api.setConfigItem('ytdl_url', 'http://192.168.1.10:8998/');
+                assert.strictEqual(utils.getBaseURL(), 'http://192.168.1.10:8998');
+
+                config_api.setConfigItem('ytdl_url', 'https://ytdl.example.nl/');
+                assert.strictEqual(utils.getBaseURL(), 'https://ytdl.example.nl');
+
+                config_api.setConfigItem('ytdl_url', 'http://example.com');
+                assert.strictEqual(utils.getBaseURL(), 'http://example.com:17442');
+            } finally {
+                config_api.setConfigItem('ytdl_url', prevUrl);
+                config_api.setConfigItem('ytdl_port', prevPort);
+            }
+        });
     });
 
     describe('yt-dlp args & binary path resolution', function () {

@@ -142,7 +142,8 @@ async function handleDownloadError(download_uid, error_message, error_type = nul
     if (!download_uid) return;
     const download = await db_api.getRecord('download_queue', {uid: download_uid});
     if (!download || download['error']) return;
-    notifications_api.sendDownloadErrorNotification(download, download['user_uid'], error_message, error_type);
+    const is_telegram_download = !!(download['options'] && download['options']['telegramReply']);
+    notifications_api.sendDownloadErrorNotification(download, download['user_uid'], error_message, error_type, { skipTelegram: is_telegram_download });
     telegram_bot_api.onDownloadError(download, error_message);
     await db_api.updateRecord('download_queue', {uid: download['uid']}, {error: error_message, finished: true, running: false, error_type: error_type});
 }
@@ -415,7 +416,7 @@ exports.downloadQueuedFile = async(download_uid, customDownloadHandler = null) =
 
                 await archive_api.addToArchive(output_json['extractor'], output_json['id'], type, output_json['title'], download['user_uid'], download['sub_id']);
 
-                notifications_api.sendDownloadNotification(file_obj, download['user_uid']);
+                notifications_api.sendDownloadNotification(file_obj, download['user_uid'], { skipTelegram: !!(options && options.telegramReply) });
 
                 file_objs.push(file_obj);
             }
