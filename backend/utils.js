@@ -1,5 +1,6 @@
 const fs = require('fs-extra');
 const path = require('path');
+const execa = require('execa');
 const ffmpeg = require('fluent-ffmpeg');
 const archiver = require('archiver');
 const fetch = require('node-fetch');
@@ -223,13 +224,56 @@ exports.deleteJSONFile = (file_path, type) => {
 }
 
 exports.durationStringToNumber = (dur_str) => {
-    if (typeof dur_str === 'number') return dur_str;
+    if (dur_str === null || dur_str === undefined || dur_str === '') return 0;
+    if (typeof dur_str === 'number') return isNaN(dur_str) ? 0 : dur_str;
+    const str = String(dur_str).trim();
+    if (!str) return 0;
+    if (!str.includes(':')) {
+        const parsed = parseFloat(str);
+        return isNaN(parsed) ? 0 : parsed;
+    }
     let num_sum = 0;
-    const dur_str_parts = dur_str.split(':');
+    const dur_str_parts = str.split(':');
     for (let i = dur_str_parts.length-1; i >= 0; i--) {
-      num_sum += parseInt(dur_str_parts[i])*(60**(dur_str_parts.length-1-i));
+      const part = parseFloat(dur_str_parts[i]);
+      if (isNaN(part)) return 0;
+      num_sum += part*(60**(dur_str_parts.length-1-i));
     }
     return num_sum;
+}
+
+exports.probeMediaMetadata = async (filePath) => {
+    try {
+        if (!filePath) return { duration: null, width: null, height: null, vcodec: null, acodec: null };
+        const resolved = path.isAbsolute(filePath) ? filePath : path.join(__dirname, filePath);
+        if (!fs.existsSync(resolved)) {
+            return { duration: null, width: null, height: null, vcodec: null, acodec: null };
+        }
+        const { stdout } = await execa('ffprobe', [
+            '-v', 'error',
+            '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,duration',
+            '-of', 'json',
+            resolved
+        ]);
+        const parsed = JSON.parse(stdout || '{}');
+        const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+        const videoStream = streams.find(s => s.codec_type === 'video');
+        const audioStream = streams.find(s => s.codec_type === 'audio');
+        const rawDuration = (parsed.format && parsed.format.duration)
+            || (videoStream && videoStream.duration)
+            || (audioStream && audioStream.duration);
+        const duration = rawDuration ? parseFloat(rawDuration) : null;
+        return {
+            duration: duration && !isNaN(duration) && duration > 0 ? duration : null,
+            width: videoStream && videoStream.width ? Number(videoStream.width) : null,
+            height: videoStream && videoStream.height ? Number(videoStream.height) : null,
+            vcodec: videoStream ? videoStream.codec_name : null,
+            acodec: audioStream ? audioStream.codec_name : null
+        };
+    } catch (err) {
+        logger.debug(`ffprobe metadata lookup failed for ${filePath}: ${err.message}`);
+        return { duration: null, width: null, height: null, vcodec: null, acodec: null };
+    }
 }
 
 exports.getMatchingCategoryFiles = (category, files) => {

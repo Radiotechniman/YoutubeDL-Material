@@ -550,6 +550,9 @@ async function loadConfig(had_remote_db_configured_before_env = false) {
     // start the server here
     startServer();
 
+    // repair any existing files that are missing duration metadata in the background
+    files_api.repairMissingDurations();
+
     return true;
 }
 
@@ -572,6 +575,9 @@ function loadConfigValues() {
 
     let logger_level = config_api.getConfigItem('ytdl_logger_level');
     utils.updateLoggerLevel(logger_level);
+
+    // Ensure new default config keys exist in default.json for the settings UI
+    config_api.getConfigItem('ytdl_telegram_send_as_spoiler');
 }
 
 function getOrigin() {

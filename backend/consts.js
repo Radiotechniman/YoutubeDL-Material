@@ -158,6 +158,10 @@ exports.CONFIG_ITEMS = {
         'key': 'ytdl_telegram_webhook_proxy',
         'path': 'YoutubeDLMaterial.API.telegram_webhook_proxy'
     },
+    'ytdl_telegram_send_as_spoiler': {
+        'key': 'ytdl_telegram_send_as_spoiler',
+        'path': 'YoutubeDLMaterial.API.telegram_send_as_spoiler'
+    },
     'ytdl_webhook_url': {
         'key': 'ytdl_webhook_url',
         'path': 'YoutubeDLMaterial.API.webhook_URL'
@@ -387,4 +391,4 @@ exports.YTDL_ARGS_WITH_VALUES = new Set(YTDL_ARGS_WITH_VALUES);
 
 exports.ICON_URL = 'https://i.imgur.com/IKOlr0N.png';
 
-exports.CURRENT_VERSION = 'v0.2.7';
+exports.CURRENT_VERSION = 'v0.2.8';

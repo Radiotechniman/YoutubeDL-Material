@@ -234,6 +234,9 @@ async function sendMediaWithFallback(bot, chatId, mediaPath, isAudio, fileMeta, 
             return await bot.sendAudio(chatId, stream, opts, fileOptions);
         } else {
             opts.supports_streaming = true;
+            if (config_api.getConfigItem('ytdl_telegram_send_as_spoiler') !== false) {
+                opts.has_spoiler = true;
+            }
             if (mediaInfo && mediaInfo.duration) opts.duration = Math.round(mediaInfo.duration);
             if (mediaInfo && mediaInfo.width) opts.width = Math.round(mediaInfo.width);
             if (mediaInfo && mediaInfo.height) opts.height = Math.round(mediaInfo.height);

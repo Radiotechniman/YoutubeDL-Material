@@ -244,6 +244,7 @@ const DEFAULT_CONFIG = {
         "telegram_bot_token": "",
         "telegram_chat_id": "",
         "telegram_webhook_proxy": "",
+        "telegram_send_as_spoiler": true,
         "webhook_URL": "",
         "discord_webhook_URL": "",
         "slack_webhook_URL": "",

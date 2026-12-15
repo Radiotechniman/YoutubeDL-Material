@@ -690,6 +690,7 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
                 }]);
 
                 assert.strictEqual(sentVideos.length, 1);
+                assert.strictEqual(sentVideos[0].opts.has_spoiler, true);
                 assert.strictEqual(deletedUids.length, 1);
                 assert.strictEqual(deletedUids[0].uid, 'file-chat-only-1');
                 assert.strictEqual(deletedUids[0].blacklistMode, false);
@@ -699,6 +700,81 @@ describe('Modernized yt-dlp, Categories & GET API support', function () {
                 assert.strictEqual(remainingDl, undefined);
             } finally {
                 await fs.remove(tmpFile).catch(() => {});
+            }
+        });
+
+        it('respects ytdl_telegram_send_as_spoiler=false by omitting has_spoiler on sendVideo', async function () {
+            config_api.setConfigItem('ytdl_telegram_send_as_spoiler', false);
+            const sentVideos = [];
+            const mockBot = {
+                removeAllListeners: () => {},
+                on: () => {},
+                sendMessage: async () => ({ message_id: 1 }),
+                sendChatAction: async () => true,
+                sendVideo: async (chatId, stream, opts) => {
+                    if (stream && typeof stream.destroy === 'function') stream.destroy();
+                    sentVideos.push({ chatId, opts });
+                    return true;
+                }
+            };
+            telegram_bot_api.attachBot(mockBot);
+
+            const tmpFile = path.join('appdata', 'tg_no_spoiler.mp4');
+            await fs.writeFile(tmpFile, 'VIDEO_DATA');
+            try {
+                await telegram_bot_api.onDownloadComplete(
+                    { options: { telegramReply: { chatId: 99999, sendInChat: true, formatLabel: '720p' } } },
+                    [{ uid: 'no-spoiler-1', title: 'Regular Clip', isAudio: false, path: tmpFile, size: 10 }]
+                );
+                assert.strictEqual(sentVideos.length, 1);
+                assert.strictEqual(sentVideos[0].opts.has_spoiler, undefined);
+            } finally {
+                config_api.setConfigItem('ytdl_telegram_send_as_spoiler', true);
+                await fs.remove(tmpFile).catch(() => {});
+            }
+        });
+    });
+
+    describe('Media duration extraction & repair', function () {
+        it('falls back to ffprobe when info.json lacks duration and repairs existing 0:00 records', async function () {
+            const origProbe = utils.probeMediaMetadata;
+            utils.probeMediaMetadata = async () => ({ duration: 187.4, width: 1280, height: 720, vcodec: 'h264', acodec: 'aac' });
+
+            const tmpVid = path.join('appdata', 'missing_dur_test.mp4');
+            const tmpJson = path.join('appdata', 'missing_dur_test.info.json');
+            await fs.writeFile(tmpVid, 'DUMMY_MP4');
+            await fs.writeJson(tmpJson, {
+                title: 'No Duration Video',
+                webpage_url: 'https://example.com/v1',
+                uploader: 'Tester',
+                duration: null,
+                _filename: tmpVid
+            });
+
+            try {
+                const registered = await files_api.registerFileDB(tmpVid, 'video');
+                assert(registered);
+                assert.strictEqual(registered.duration, 187);
+                assert.strictEqual(registered.height, 720);
+
+                // Seed an older broken record with duration 0 and verify repairMissingDurations fixes it
+                const brokenUid = uuid();
+                await db_api.insertRecordIntoTable('files', {
+                    uid: brokenUid,
+                    title: 'Old Broken Duration',
+                    isAudio: false,
+                    duration: 0,
+                    path: tmpVid
+                });
+                const repairedCount = await files_api.repairMissingDurations();
+                assert.strictEqual(repairedCount, 1);
+                const fixed = await db_api.getRecord('files', { uid: brokenUid });
+                assert.strictEqual(fixed.duration, 187);
+                assert.strictEqual(fixed.height, 720);
+            } finally {
+                utils.probeMediaMetadata = origProbe;
+                await fs.remove(tmpVid).catch(() => {});
+                await fs.remove(tmpJson).catch(() => {});
             }
         });
     });

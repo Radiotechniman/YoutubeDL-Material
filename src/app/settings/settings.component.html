@@ -434,6 +434,11 @@
                             <mat-hint><a target="_blank" href="https://smee.io/"><ng-container i18n="Telegram webhook proxy help">Example service</ng-container></a></mat-hint>
                         </mat-form-field>
                     </div>
+                    <div class="col-12 mb-2">
+                        <mat-checkbox color="accent" [disabled]="!new_config['Extra']['enable_notifications'] || !new_config['API']['use_telegram_API']" [(ngModel)]="new_config['API']['telegram_send_as_spoiler']">
+                            <ng-container i18n="Telegram spoiler blur setting">Send videos with spoiler blur (disables auto-play in chat)</ng-container>
+                        </mat-checkbox>
+                    </div>
                 </div>
             </div>
         </ng-template>

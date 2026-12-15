@@ -9,8 +9,8 @@ const categories_api = require('./categories');
 const utils = require('./utils')
 const logger = require('./logger');
 
-exports.registerFileDB = async (file_path, type, user_uid = null, category = null, sub_id = null, cropFileSettings = null, file_object = null) => {
-    if (!file_object) file_object = generateFileObject(file_path, type);
+exports.registerFileDB = async (file_path, type, user_uid = null, category = null, sub_id = null, cropFileSettings = null, file_object = null, fallback_metadata = null) => {
+    if (!file_object) file_object = generateFileObject(file_path, type, fallback_metadata);
     if (!file_object) {
         logger.error(`Could not find associated JSON file for ${type} file ${file_path}`);
         return false;
@@ -24,9 +24,26 @@ exports.registerFileDB = async (file_path, type, user_uid = null, category = nul
     // if category exists, only include essential info
     if (category) file_object['category'] = {name: category['name'], uid: category['uid']};
 
-    // modify duration
-    if (cropFileSettings) {
-        file_object['duration'] = (cropFileSettings.cropFileEnd || file_object.duration) - cropFileSettings.cropFileStart;
+    // probe media file with ffprobe if duration (or video height) is missing or zero
+    const needsDuration = !file_object['duration'] || isNaN(Number(file_object['duration'])) || Number(file_object['duration']) <= 0;
+    const needsHeight = !file_object['isAudio'] && !file_object['height'];
+    if (needsDuration || needsHeight) {
+        const probed = await utils.probeMediaMetadata(file_object['path'] || file_path);
+        if (needsDuration && probed.duration && probed.duration > 0) {
+            file_object['duration'] = Math.round(probed.duration);
+        }
+        if (needsHeight && probed.height && probed.height > 0) {
+            file_object['height'] = probed.height;
+        }
+    }
+
+    // modify duration when cropped
+    if (cropFileSettings && (cropFileSettings.cropFileStart || cropFileSettings.cropFileEnd)) {
+        const cropStart = Number(cropFileSettings.cropFileStart) || 0;
+        const cropEnd = Number(cropFileSettings.cropFileEnd) || Number(file_object.duration) || 0;
+        if (cropEnd > cropStart) {
+            file_object['duration'] = cropEnd - cropStart;
+        }
     }
 
     if (user_uid) file_object['user_uid'] = user_uid;
@@ -54,7 +71,23 @@ async function registerFileDBManual(file_object) {
     return file_object;
 }
 
-function generateFileObject(file_path, type) {
+function extractDurationFromMetadata(jsonobj, fallback_metadata = null) {
+    const candidates = [
+        jsonobj && jsonobj.duration,
+        jsonobj && jsonobj.duration_string,
+        fallback_metadata && fallback_metadata.duration,
+        fallback_metadata && fallback_metadata.duration_string
+    ];
+    for (const candidate of candidates) {
+        const seconds = utils.durationStringToNumber(candidate);
+        if (seconds && !isNaN(seconds) && seconds > 0) {
+            return Math.round(seconds);
+        }
+    }
+    return 0;
+}
+
+function generateFileObject(file_path, type, fallback_metadata = null) {
     const jsonobj = utils.getJSON(file_path, type);
     if (!jsonobj) {
         return null;
@@ -77,11 +110,42 @@ function generateFileObject(file_path, type) {
     const size = stats.size;
 
     const thumbnail = jsonobj.thumbnail;
-    const duration = jsonobj.duration;
+    const duration = extractDurationFromMetadata(jsonobj, fallback_metadata);
     const isaudio = type === 'audio';
     const description = jsonobj.description;
-    const file_obj = new utils.File(file_id, title, thumbnail, isaudio, duration, url, uploader, size, true_file_path, upload_date, description, jsonobj.view_count, jsonobj.height, jsonobj.abr);
+    const file_obj = new utils.File(file_id, title, thumbnail, isaudio, duration, url, uploader, size, true_file_path, upload_date, description, jsonobj.view_count, jsonobj.height || (fallback_metadata && fallback_metadata.height), jsonobj.abr || (fallback_metadata && fallback_metadata.abr));
     return file_obj;
+}
+
+exports.repairMissingDurations = async () => {
+    try {
+        const files = await db_api.getRecords('files');
+        if (!Array.isArray(files) || files.length === 0) return 0;
+
+        let repaired = 0;
+        for (const file of files) {
+            if (!file || !file.uid || !file.path) continue;
+            const dur = utils.durationStringToNumber(file.duration);
+            if (dur && !isNaN(dur) && dur > 0) continue;
+
+            const probed = await utils.probeMediaMetadata(file.path);
+            if (probed.duration && probed.duration > 0) {
+                const updates = { duration: Math.round(probed.duration) };
+                if (!file.isAudio && !file.height && probed.height) {
+                    updates.height = probed.height;
+                }
+                await db_api.updateRecord('files', { uid: file.uid }, updates);
+                repaired++;
+            }
+        }
+        if (repaired > 0) {
+            logger.info(`Repaired missing duration metadata for ${repaired} file(s) via ffprobe.`);
+        }
+        return repaired;
+    } catch (err) {
+        logger.warn(`Failed while repairing missing file durations: ${err.message}`);
+        return 0;
+    }
 }
 
 exports.importUnregisteredFiles = async () => {
